@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -37,6 +40,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -215,6 +220,21 @@ fun NotificationAccessView(copy: JarvisCopy, onBack: () -> Unit) {
     }
 }
 
+private fun isGranted(context: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+private fun openAppDetails(context: Context) {
+    try {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                "package:${context.packageName}".toUri()
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (_: Exception) {
+    }
+}
+
 @Composable
 fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
@@ -222,29 +242,58 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var canWriteSettings by remember { mutableStateOf(Settings.System.canWrite(context)) }
-    var dndGranted by remember {
-        mutableStateOf(
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .isNotificationPolicyAccessGranted
-        )
-    }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var restrictedTip by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                canWriteSettings = Settings.System.canWrite(context)
-                dndGranted = (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                    .isNotificationPolicyAccessGranted
+                refreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    val runtimeLauncher = rememberLauncherForActivityResult(
+    val singlePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshTick++
+        if (!granted) {
+            // On sideloaded APKs (Android 13+ / ColorOS / Realme / Xiaomi), SMS & Call
+            // are often blocked until "Allow restricted settings" is enabled in App Info.
+            restrictedTip = true
+        }
+    }
+
+    val calendarLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ -> }
+    ) { result ->
+        refreshTick++
+        if (result.values.any { !it }) {
+            restrictedTip = true
+        }
+    }
+
+    // Recompute live status on every refreshTick
+    val micOk = remember(refreshTick) { isGranted(context, Manifest.permission.RECORD_AUDIO) }
+    val notifOk = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
+        } else true
+    }
+    val contactsOk = remember(refreshTick) { isGranted(context, Manifest.permission.READ_CONTACTS) }
+    val callOk = remember(refreshTick) { isGranted(context, Manifest.permission.CALL_PHONE) }
+    val smsOk = remember(refreshTick) { isGranted(context, Manifest.permission.SEND_SMS) }
+    val calendarOk = remember(refreshTick) {
+        isGranted(context, Manifest.permission.READ_CALENDAR) &&
+            isGranted(context, Manifest.permission.WRITE_CALENDAR)
+    }
+    val canWriteSettings = remember(refreshTick) { Settings.System.canWrite(context) }
+    val dndGranted = remember(refreshTick) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .isNotificationPolicyAccessGranted
+    }
 
     Column(
         modifier = Modifier
@@ -256,15 +305,72 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
             .widthIn(max = 600.dp)
     ) {
         SubHeader(copy.rowSystemPerms, copy.back, onBack)
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(copy.systemPermsBody, style = MaterialTheme.typography.bodyLarge, color = palette.secondary)
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(copy.systemPermsBody, style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
 
-        PermRow(
-            title = copy.permWriteSettings,
-            granted = canWriteSettings,
-            copy = copy
-        ) {
+        if (restrictedTip) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.card)
+                    .border(1.dp, palette.warningAccent, RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+            ) {
+                Text(
+                    text = if (copy.isBn) {
+                        "সাইডলোড করা APK-তে Android 13+ (Realme/Oppo/Xiaomi)-এ কল ও SMS ব্লক থাকতে পারে। নিচের 'অ্যাপ পারমিশন খুলুন' বাটনে ট্যাপ করে উপরে ⋯ মেনু থেকে 'Allow restricted settings' দিন, তারপর Permissions থেকে চালু করুন।"
+                    } else {
+                        "On sideloaded APKs (Android 13+), Call & SMS may be blocked until you open App Info → ⋯ menu → Allow restricted settings, then enable them under Permissions."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.foreground
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        PermRow(if (copy.isBn) "মাইক্রোফোন" else "microphone", micOk, copy) {
+            if (!micOk) singlePermLauncher.launch(Manifest.permission.RECORD_AUDIO) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PermRow(if (copy.isBn) "নোটিফিকেশন" else "notifications", notifOk, copy) {
+                if (!notifOk) singlePermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else openAppDetails(context)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        PermRow(if (copy.isBn) "কন্টাক্টস" else "contacts", contactsOk, copy) {
+            if (!contactsOk) singlePermLauncher.launch(Manifest.permission.READ_CONTACTS) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "ফোন কল (Call)" else "phone call", callOk, copy) {
+            if (!callOk) singlePermLauncher.launch(Manifest.permission.CALL_PHONE) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "SMS পাঠানো" else "send sms", smsOk, copy) {
+            if (!smsOk) singlePermLauncher.launch(Manifest.permission.SEND_SMS) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "ক্যালেন্ডার" else "calendar", calendarOk, copy) {
+            if (!calendarOk) {
+                calendarLauncher.launch(
+                    arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                )
+            } else {
+                openAppDetails(context)
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(copy.permWriteSettings, canWriteSettings, copy) {
             try {
                 context.startActivity(
                     Intent(
@@ -276,11 +382,8 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        PermRow(
-            title = copy.permDnd,
-            granted = dndGranted,
-            copy = copy
-        ) {
+
+        PermRow(copy.permDnd, dndGranted, copy) {
             try {
                 context.startActivity(
                     Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
@@ -289,22 +392,28 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
             } catch (_: Exception) {
             }
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        PermRow(
-            title = copy.permRuntime,
-            granted = false,
-            copy = copy
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Always-available fallback straight to App Info / Permissions
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(palette.foreground)
+                .clickable { openAppDetails(context) }
+                .padding(vertical = 14.dp),
+            contentAlignment = Alignment.Center
         ) {
-            runtimeLauncher.launch(
-                arrayOf(
-                    Manifest.permission.READ_CONTACTS,
-                    Manifest.permission.CALL_PHONE,
-                    Manifest.permission.SEND_SMS,
-                    Manifest.permission.READ_CALENDAR,
-                    Manifest.permission.WRITE_CALENDAR
-                )
+            Text(
+                text = if (copy.isBn) "অ্যাপ পারমিশন খুলুন (App Info)" else "open app info / permissions",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.background
             )
         }
+
+        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding())
     }
 }
 
@@ -398,5 +507,6 @@ fun CustomBlocklistView(
             }
         }
         HorizontalDivider(color = palette.divider)
+        Spacer(modifier = Modifier.navigationBarsPadding())
     }
 }

@@ -14,6 +14,7 @@ import okio.ByteString
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 interface LiveSocketListener {
     fun onSetupComplete()
@@ -27,8 +28,10 @@ interface LiveSocketListener {
 }
 
 /**
- * Low-latency OkHttp WebSocket client for Gemini Live bidirectional audio & tool calls.
- * Handles both text and binary UTF-8 JSON frames and surfaces auth/setup HTTP & close codes.
+ * Low-latency OkHttp WebSocket client for Gemini Live bidirectional audio, vision & tool calls.
+ * Strictly gates all realtimeInput frames until setupComplete arrives (prevents 1007 errors),
+ * handles both text and binary UTF-8 JSON frames, surfaces exact server close reasons,
+ * and falls back cleanly if an optional setup field is rejected with 1007.
  */
 class GeminiLiveClient(
     private val httpClient: OkHttpClient = defaultHttpClient()
@@ -37,56 +40,96 @@ class GeminiLiveClient(
     @Volatile
     private var webSocket: WebSocket? = null
     private val closingByClient = AtomicBoolean(false)
+    private val setupReady = AtomicBoolean(false)
+    private val minimalFallbackUsed = AtomicBoolean(false)
+
+    fun isSetupReady(): Boolean = setupReady.get()
 
     fun connect(
         apiKey: String,
         voiceName: String,
         systemInstruction: String,
         includeTools: Boolean,
-        listener: LiveSocketListener
+        listener: LiveSocketListener,
+        minimalSetup: Boolean = false
     ) {
         closingByClient.set(false)
+        setupReady.set(false)
+        if (!minimalSetup) minimalFallbackUsed.set(false)
+
         val url = "${JarvisConstants.LIVE_WS_BASE}?key=${apiKey.trim()}"
         val request = Request.Builder().url(url).build()
 
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                val setup = buildSetupPayload(voiceName, systemInstruction, includeTools)
+                if (ws !== webSocket) return
+                val setup = buildSetupPayload(
+                    voiceName = voiceName,
+                    systemInstruction = systemInstruction,
+                    includeTools = includeTools,
+                    minimalSetup = minimalSetup
+                )
                 ws.send(gson.toJson(setup))
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
+                if (ws !== webSocket) return
                 handleJsonMessage(text, listener)
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                // Gemini Live often sends UTF-8 JSON in binary WebSocket frames
+                if (ws !== webSocket) return
                 handleJsonMessage(bytes.utf8(), listener)
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(code, reason)
-                if (!closingByClient.get()) {
-                    val detail = when {
-                        code == 1007 -> "setup invalid (1007)"
-                        code == 1008 -> "auth rejected (1008)"
-                        reason.isNotBlank() -> "$code ${reason.take(40)}"
-                        else -> "closed ($code)"
-                    }
-                    if (code != 1000) {
-                        listener.onError(detail, transient = code == 1006 || code == 1011 || code == 1013)
-                    }
-                    listener.onClosed(code, reason)
+                if (ws !== webSocket) {
+                    ws.close(code, reason)
+                    return
                 }
+                val failedDuringSetup = !setupReady.get()
+                setupReady.set(false)
+                ws.close(code, reason)
+                if (closingByClient.get()) return
+
+                // If the server rejected an optional field in setup before setupComplete,
+                // retry once with the minimal compatible setup payload automatically.
+                if (code == 1007 && failedDuringSetup && !minimalSetup && minimalFallbackUsed.compareAndSet(false, true)) {
+                    connect(
+                        apiKey = apiKey,
+                        voiceName = voiceName,
+                        systemInstruction = systemInstruction,
+                        includeTools = includeTools,
+                        listener = listener,
+                        minimalSetup = true
+                    )
+                    return
+                }
+
+                val cleanReason = reason.trim().take(90)
+                val detail = when {
+                    cleanReason.isNotEmpty() -> "($code) $cleanReason"
+                    code == 1007 -> "setup invalid (1007)"
+                    code == 1008 -> "auth rejected (1008)"
+                    else -> "closed ($code)"
+                }
+                if (code != 1000) {
+                    listener.onError(detail, transient = code == 1006 || code == 1011 || code == 1013)
+                }
+                listener.onClosed(code, reason)
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (ws !== webSocket) return
+                setupReady.set(false)
                 if (!closingByClient.get()) {
                     listener.onClosed(code, reason)
                 }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (ws !== webSocket) return
+                setupReady.set(false)
                 if (closingByClient.get()) return
                 val httpCode = response?.code
                 val msg = when (httpCode) {
@@ -94,7 +137,7 @@ class GeminiLiveClient(
                     403 -> "forbidden (403)"
                     404 -> "model unavailable (404)"
                     429 -> "rate limited (429)"
-                    null -> t.message?.take(48)?.lowercase() ?: "connection failed"
+                    null -> t.message?.take(60)?.lowercase() ?: "connection failed"
                     else -> "http $httpCode"
                 }
                 val transient = httpCode == null || httpCode == 429 || httpCode >= 500
@@ -104,6 +147,7 @@ class GeminiLiveClient(
     }
 
     fun sendPcmAudio(pcm16k: ByteArray) {
+        if (!setupReady.get()) return
         val ws = webSocket ?: return
         val encoded = Base64.encodeToString(pcm16k, Base64.NO_WRAP)
         val audioObj = JsonObject().apply {
@@ -120,6 +164,7 @@ class GeminiLiveClient(
     }
 
     fun sendImageFrame(jpegBytes: ByteArray) {
+        if (!setupReady.get()) return
         val ws = webSocket ?: return
         val encoded = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
         val videoObj = JsonObject().apply {
@@ -135,22 +180,24 @@ class GeminiLiveClient(
         ws.send(gson.toJson(root))
     }
 
-    fun sendUserText(text: String, endOfTurn: Boolean = true) {
+    /**
+     * Uses realtimeInput.text for active turns (recommended for Gemini 3.1 Live models
+     * to avoid 1007 errors triggered by clientContent mid-session).
+     */
+    fun sendRealtimeText(text: String) {
+        if (!setupReady.get()) return
         val ws = webSocket ?: return
-        val part = JsonObject().apply { addProperty("text", text) }
-        val turn = JsonObject().apply {
-            addProperty("role", "user")
-            add("parts", JsonArray().apply { add(part) })
+        val realtimeInput = JsonObject().apply {
+            addProperty("text", text)
         }
-        val clientContent = JsonObject().apply {
-            add("turns", JsonArray().apply { add(turn) })
-            addProperty("turnComplete", endOfTurn)
+        val root = JsonObject().apply {
+            add("realtimeInput", realtimeInput)
         }
-        val root = JsonObject().apply { add("clientContent", clientContent) }
         ws.send(gson.toJson(root))
     }
 
     fun sendToolResponse(callId: String, name: String, responseObj: JsonObject) {
+        if (!setupReady.get()) return
         val ws = webSocket ?: return
         val fnResp = JsonObject().apply {
             addProperty("id", callId)
@@ -166,6 +213,7 @@ class GeminiLiveClient(
 
     fun close() {
         closingByClient.set(true)
+        setupReady.set(false)
         try {
             webSocket?.close(1000, "bye")
         } catch (_: Exception) {
@@ -181,6 +229,7 @@ class GeminiLiveClient(
         } ?: return
 
         if (root.has("setupComplete")) {
+            setupReady.set(true)
             listener.onSetupComplete()
             return
         }
@@ -239,7 +288,8 @@ class GeminiLiveClient(
     private fun buildSetupPayload(
         voiceName: String,
         systemInstruction: String,
-        includeTools: Boolean
+        includeTools: Boolean,
+        minimalSetup: Boolean
     ): JsonObject {
         val prebuilt = JsonObject().apply { addProperty("voiceName", voiceName) }
         val voiceConfig = JsonObject().apply { add("prebuiltVoiceConfig", prebuilt) }
@@ -248,14 +298,6 @@ class GeminiLiveClient(
         val genConfig = JsonObject().apply {
             add("responseModalities", JsonArray().apply { add("AUDIO") })
             add("speechConfig", speechConfig)
-        }
-
-        val aad = JsonObject().apply {
-            addProperty("disabled", false)
-            addProperty("silenceDurationMs", 600)
-        }
-        val realtimeInputConfig = JsonObject().apply {
-            add("automaticActivityDetection", aad)
         }
 
         val sysInst = JsonObject().apply {
@@ -268,8 +310,16 @@ class GeminiLiveClient(
             addProperty("model", JarvisConstants.MODEL_ID)
             add("generationConfig", genConfig)
             add("systemInstruction", sysInst)
-            add("realtimeInputConfig", realtimeInputConfig)
-            add("inputAudioTranscription", JsonObject())
+            if (!minimalSetup) {
+                val aad = JsonObject().apply {
+                    addProperty("disabled", false)
+                    addProperty("silenceDurationMs", 600)
+                }
+                add("realtimeInputConfig", JsonObject().apply {
+                    add("automaticActivityDetection", aad)
+                })
+                add("inputAudioTranscription", JsonObject())
+            }
             if (includeTools) {
                 add("tools", ToolDeclarations.buildToolsArray())
             }
@@ -286,12 +336,13 @@ class GeminiLiveClient(
             .build()
 
         /**
-         * Opens a real Gemini Live WebSocket, waits up to 9s for setupComplete, closes, and returns "ok" or "failed".
+         * Opens a real Gemini Live WebSocket, waits up to 9s for setupComplete, closes, and returns "ok" or detailed failure.
          */
         fun testKeyBlocking(apiKey: String, voiceName: String): String {
             if (apiKey.isBlank()) return "failed"
             val latch = CountDownLatch(1)
             val ok = AtomicBoolean(false)
+            val failReason = AtomicReference<String?>(null)
             val client = GeminiLiveClient()
             client.connect(
                 apiKey = apiKey,
@@ -308,7 +359,10 @@ class GeminiLiveClient(
                     override fun onTurnComplete() {}
                     override fun onToolCall(callId: String, name: String, args: JsonObject) {}
                     override fun onGoAway() { latch.countDown() }
-                    override fun onError(message: String, transient: Boolean) { latch.countDown() }
+                    override fun onError(message: String, transient: Boolean) {
+                        failReason.set(message)
+                        latch.countDown()
+                    }
                     override fun onClosed(code: Int, reason: String) { latch.countDown() }
                 }
             )
@@ -317,7 +371,7 @@ class GeminiLiveClient(
             } finally {
                 client.close()
             }
-            return if (ok.get()) "ok" else "failed"
+            return if (ok.get()) "ok" else (failReason.get() ?: "failed")
         }
     }
 }

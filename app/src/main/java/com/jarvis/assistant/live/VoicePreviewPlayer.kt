@@ -42,7 +42,7 @@ class VoicePreviewPlayer {
             includeTools = false,
             listener = object : LiveSocketListener {
                 override fun onSetupComplete() {
-                    liveClient.sendUserText("Say only: Hi, this is my new voice.", endOfTurn = true)
+                    liveClient.sendRealtimeText("Say only: Hi, this is my new voice.")
                 }
 
                 override fun onAudioChunk(pcm24k: ByteArray) {

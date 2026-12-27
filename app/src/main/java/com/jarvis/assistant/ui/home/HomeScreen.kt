@@ -10,10 +10,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -409,7 +411,10 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp)
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 WorkspaceCard(
@@ -418,7 +423,7 @@ fun HomeScreen(
                     count = routinesCount,
                     onClick = onOpenRoutines,
                     tag = "card_routines",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 WorkspaceCard(
                     title = copy.cardNotes,
@@ -426,12 +431,15 @@ fun HomeScreen(
                     count = notesCount,
                     onClick = onOpenNotes,
                     tag = "card_notes",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp)
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 WorkspaceCard(
@@ -440,7 +448,7 @@ fun HomeScreen(
                     count = alertsCount,
                     onClick = onOpenAlerts,
                     tag = "card_alerts",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 WorkspaceCard(
                     title = copy.cardHistory,
@@ -448,7 +456,7 @@ fun HomeScreen(
                     count = historyCount,
                     onClick = onOpenHistory,
                     tag = "card_history",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
 

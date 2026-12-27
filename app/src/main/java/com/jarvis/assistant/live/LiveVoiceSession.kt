@@ -126,14 +126,13 @@ class LiveVoiceSession(
         mic = recorder
 
         lastActivityMs = System.currentTimeMillis()
-        onState(OrbState.LISTENING)
+        onState(OrbState.THINKING)
+        openSocket(apiKey, prefs.voiceName.value)
         if (!recorder.start()) {
             stop()
             return
         }
-
         startSilenceWatcher()
-        openSocket(apiKey, prefs.voiceName.value)
     }
 
     private fun openSocket(apiKey: String, voiceName: String) {
@@ -252,7 +251,8 @@ class LiveVoiceSession(
             while (active.get()) {
                 delay(500)
                 val idleMs = System.currentTimeMillis() - lastActivityMs
-                if (!isSpeakingNow && player?.hasPendingAudio() != true &&
+                val ready = client?.isSetupReady() == true
+                if (ready && !isSpeakingNow && player?.hasPendingAudio() != true &&
                     idleMs >= JarvisConstants.SILENCE_TIMEOUT_MS
                 ) {
                     stop()
