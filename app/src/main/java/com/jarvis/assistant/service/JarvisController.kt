@@ -1,0 +1,210 @@
+package com.jarvis.assistant.service
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.jarvis.assistant.data.JarvisPreferences
+import com.jarvis.assistant.data.OrbState
+import com.jarvis.assistant.live.LiveVoiceSession
+import com.jarvis.assistant.live.VoicePreviewPlayer
+import com.jarvis.assistant.wake.WakeWordEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Serializes all microphone ownership transitions so only ONE owner (WakeWordEngine OR LiveVoiceSession)
+ * ever holds AudioRecord at a time.
+ */
+class JarvisController(context: Context) {
+
+    private val appContext = context.applicationContext
+    val prefs = JarvisPreferences(appContext)
+    val voicePreview = VoicePreviewPlayer()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val micMutex = Mutex()
+
+    private val _orbState = MutableStateFlow(OrbState.STANDBY)
+    val orbState: StateFlow<OrbState> = _orbState.asStateFlow()
+
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private val _transientError = MutableStateFlow<String?>(null)
+    val transientError: StateFlow<String?> = _transientError.asStateFlow()
+
+    private val _taskStatus = MutableStateFlow<String?>(null)
+    val taskStatus: StateFlow<String?> = _taskStatus.asStateFlow()
+
+    private var errorClearJob: Job? = null
+    private var activeSession: LiveVoiceSession? = null
+
+    private val wakeEngine = WakeWordEngine(appContext) { _ ->
+        onWakeWordHit()
+    }
+
+    private fun onWakeWordHit() {
+        if (!prefs.hasApiKey.value) {
+            showTransientError("add your api key in settings")
+            return
+        }
+        startLiveSession()
+    }
+
+    fun toggleLiveSession() {
+        if (activeSession?.isActive() == true) {
+            stopLiveSession()
+        } else {
+            startLiveSession()
+        }
+    }
+
+    fun startLiveSession() {
+        scope.launch {
+            micMutex.withLock {
+                if (activeSession?.isActive() == true) return@withLock
+                voicePreview.stop()
+
+                if (!hasMicPermission()) {
+                    showTransientError("microphone permission needed")
+                    return@withLock
+                }
+                if (!prefs.hasApiKey.value) {
+                    showTransientError("add your api key in settings")
+                    return@withLock
+                }
+
+                // Synchronously stop & release WakeWordEngine BEFORE starting LiveVoiceSession
+                wakeEngine.stopSync()
+
+                val session = LiveVoiceSession(
+                    context = appContext,
+                    prefs = prefs,
+                    onState = { st -> _orbState.value = st },
+                    onAudioLevel = { lvl -> _audioLevel.value = lvl },
+                    onTransientError = { msg -> showTransientError(msg) },
+                    onTaskStatus = { status ->
+                        _taskStatus.value = status
+                        JarvisForegroundService.updateTaskNotification(appContext, status)
+                    },
+                    onSessionEnded = {
+                        activeSession = null
+                        _taskStatus.value = null
+                        JarvisForegroundService.updateTaskNotification(appContext, null)
+                        scope.launch { restartWakeWordIfAllowed() }
+                    }
+                )
+                activeSession = session
+                session.start(playChime = true)
+            }
+        }
+    }
+
+    fun stopLiveSession() {
+        scope.launch {
+            micMutex.withLock {
+                val session = activeSession
+                activeSession = null
+                session?.stop()
+                _orbState.value = OrbState.STANDBY
+                _audioLevel.value = 0f
+                _taskStatus.value = null
+                JarvisForegroundService.updateTaskNotification(appContext, null)
+            }
+            restartWakeWordIfAllowed()
+        }
+    }
+
+    fun stopCurrentTaskOnly() {
+        activeSession?.toolDispatcher?.cancelCurrentTask()
+        _taskStatus.value = null
+        JarvisForegroundService.updateTaskNotification(appContext, null)
+    }
+
+    fun syncWakeWordService() {
+        if (prefs.wakeWordEnabled.value && hasMicPermission()) {
+            startForegroundWakeService()
+            scope.launch { restartWakeWordIfAllowed() }
+        } else {
+            scope.launch {
+                micMutex.withLock {
+                    wakeEngine.stopSync()
+                }
+            }
+            stopForegroundWakeService()
+        }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        prefs.setWakeWordEnabled(enabled)
+        syncWakeWordService()
+    }
+
+    fun previewVoice(voiceName: String, onState: (String?) -> Unit) {
+        prefs.setVoiceName(voiceName)
+        voicePreview.preview(prefs.getApiKey(), voiceName, onState)
+    }
+
+    fun stopVoicePreview() {
+        voicePreview.stop()
+    }
+
+    private suspend fun restartWakeWordIfAllowed() {
+        micMutex.withLock {
+            if (activeSession?.isActive() == true) return@withLock
+            if (!prefs.wakeWordEnabled.value || !hasMicPermission()) {
+                wakeEngine.stopSync()
+                return@withLock
+            }
+            wakeEngine.start()
+        }
+    }
+
+    fun startForegroundWakeService() {
+        if (!hasMicPermission()) return
+        try {
+            val intent = Intent(appContext, JarvisForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(appContext, intent)
+            } else {
+                appContext.startService(intent)
+            }
+        } catch (_: Exception) {
+            showTransientError("background service blocked")
+        }
+    }
+
+    private fun stopForegroundWakeService() {
+        try {
+            appContext.stopService(Intent(appContext, JarvisForegroundService::class.java))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun showTransientError(message: String) {
+        errorClearJob?.cancel()
+        _transientError.value = message.lowercase()
+        errorClearJob = scope.launch {
+            delay(4500L)
+            _transientError.value = null
+        }
+    }
+
+    fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+}

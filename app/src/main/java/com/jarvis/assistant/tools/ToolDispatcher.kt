@@ -1,0 +1,322 @@
+package com.jarvis.assistant.tools
+
+import android.content.Context
+import com.google.gson.JsonObject
+import com.jarvis.assistant.data.JarvisVoices
+import com.jarvis.assistant.service.JarvisAccessibilityService
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class ToolLogEntry(val timestampMs: Long, val tool: String, val ok: Boolean)
+
+/**
+ * Executes all 16 Gemini Live tools with safety guards, settling checks, stale detection,
+ * 25-step budget, 3-repeat stuck detector, 5s timeout, cancel flag, and 50-entry memory ring log.
+ */
+class ToolDispatcher(
+    context: Context,
+    private val onTaskStatus: (String?) -> Unit,
+    private val onVoiceChangeRequested: (String) -> Unit
+) {
+    private val directTools = DirectTools(context)
+    private val cancelFlag = AtomicBoolean(false)
+    private val recentLog = ArrayDeque<ToolLogEntry>()
+
+    private var stepCount = 0
+    private var lastActionKey = ""
+    private var repeatCount = 0
+
+    fun resetTaskBudget() {
+        cancelFlag.set(false)
+        stepCount = 0
+        lastActionKey = ""
+        repeatCount = 0
+    }
+
+    fun cancelCurrentTask() {
+        cancelFlag.set(true)
+        onTaskStatus(null)
+    }
+
+    fun getRecentLogs(): List<ToolLogEntry> = synchronized(recentLog) { recentLog.toList() }
+
+    suspend fun dispatch(name: String, args: JsonObject): JsonObject {
+        if (cancelFlag.get() && name != "task_done") {
+            return DirectTools.err("cancelled", "Task was stopped by the user.")
+        }
+
+        val isScreenTool = name in setOf("inspect_screen", "tap", "type_text", "scroll", "press_key", "wait")
+        if (isScreenTool) {
+            stepCount++
+            if (stepCount > STEP_BUDGET) {
+                onTaskStatus(null)
+                return DirectTools.err("step_limit", "Reached 25-step limit. Stop and tell the user where you got to.")
+            }
+            val actionKey = "$name:${args.optString("number")}:${args.optString("direction")}"
+            if (actionKey == lastActionKey) {
+                repeatCount++
+                if (repeatCount >= STUCK_THRESHOLD) {
+                    return DirectTools.err("stuck", "Same action repeated 3 times. Try something different or ask the user.")
+                }
+            } else {
+                lastActionKey = actionKey
+                repeatCount = 1
+            }
+            onTaskStatus("working: $name")
+        }
+
+        val result = withTimeoutOrNull(TOOL_TIMEOUT_MS) {
+            executeInternal(name, args)
+        } ?: DirectTools.err("timeout", "Tool timed out after 5 seconds.")
+
+        val ok = result.get("ok")?.asBoolean == true
+        recordLog(name, ok)
+        return result
+    }
+
+    private fun executeInternal(name: String, args: JsonObject): JsonObject {
+        return when (name) {
+            "inspect_screen" -> handleInspect()
+            "tap" -> handleTap(args)
+            "type_text" -> handleTypeText(args)
+            "scroll" -> handleScroll(args)
+            "press_key" -> handlePressKey(args)
+            "wait" -> handleWait(args)
+            "open_app" -> directTools.openApp(args.optString("app_name"))
+            "open_url" -> directTools.openUrl(args.optString("url"))
+            "media_control" -> directTools.mediaControl(args.optString("action"))
+            "set_volume" -> directTools.setVolume(
+                percent = args.optIntOrNull("percent"),
+                direction = args.optString("direction").ifBlank { null }
+            )
+            "set_flashlight" -> directTools.setFlashlight(args.optBoolean("on", false))
+            "set_alarm" -> directTools.setAlarm(
+                hour = args.optInt("hour", 7),
+                minute = args.optInt("minute", 0),
+                label = args.optString("label").ifBlank { null }
+            )
+            "set_timer" -> directTools.setTimer(
+                seconds = args.optInt("seconds", 60),
+                label = args.optString("label").ifBlank { null }
+            )
+            "call_contact" -> directTools.callContact(
+                nameOrNumber = args.optString("name"),
+                userConfirmed = args.optBoolean("user_confirmed", false)
+            )
+            "set_voice" -> handleSetVoice(args.optString("name"))
+            "task_done" -> {
+                resetTaskBudget()
+                onTaskStatus(null)
+                DirectTools.ok(args.optString("summary").ifBlank { "done" })
+            }
+            else -> DirectTools.err("unknown_tool", "Unknown tool: $name")
+        }
+    }
+
+    private fun handleInspect(): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off. Ask the user to enable it in settings.")
+        val snap = svc.captureSnapshot()
+            ?: return DirectTools.err("inspect_failed", "Could not read screen.")
+        if (BlockedApps.isPackageBlocked(snap.packageName)) {
+            return DirectTools.err("blocked_app", "This app is blocked for safety. Ask the user to do this step.")
+        }
+        return snapshotJson(svc, snap, screenChanged = true)
+    }
+
+    private fun handleTap(args: JsonObject): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val last = svc.getLastSnapshot()
+            ?: return DirectTools.err("stale_screen", "Call inspect_screen first.")
+        if (BlockedApps.isPackageBlocked(last.packageName)) {
+            return DirectTools.err("blocked_app", "This app is blocked for safety.")
+        }
+
+        val currentCheck = svc.captureSnapshot()
+        if (currentCheck == null || currentCheck.signature != last.signature) {
+            return DirectTools.err("stale_screen", "Screen changed. Call inspect_screen again.")
+        }
+
+        val num = args.optInt("number", -1)
+        val expectedLabel = args.optString("label")
+        val element = last.elements.firstOrNull { it.number == num }
+            ?: return DirectTools.err("not_found", "Element [$num] not found.")
+
+        if (expectedLabel.isNotBlank() && !element.label.equals(expectedLabel, ignoreCase = true)) {
+            return DirectTools.err("label_mismatch", "Element [$num] label is '${element.label}', not '$expectedLabel'.")
+        }
+
+        val confirmed = args.optBoolean("user_confirmed", false)
+        if (BlockedApps.requiresConfirmation(element.label) && !confirmed) {
+            return DirectTools.err("needs_confirmation", "Ask the user to confirm before tapping '${element.label}'.")
+        }
+
+        val longPress = args.optString("mode").equals("long_press", ignoreCase = true)
+        val acted = svc.performTap(element.nodeRef, longPress)
+        if (!acted) {
+            return DirectTools.err("tap_failed", "Could not tap '${element.label}'.")
+        }
+
+        val settled = awaitSettle(svc, last.signature)
+        return snapshotJson(svc, settled.first, settled.second)
+    }
+
+    private fun handleTypeText(args: JsonObject): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val last = svc.getLastSnapshot()
+            ?: return DirectTools.err("stale_screen", "Call inspect_screen first.")
+        if (BlockedApps.isPackageBlocked(last.packageName)) {
+            return DirectTools.err("blocked_app", "This app is blocked for safety.")
+        }
+
+        val num = args.optInt("number", -1)
+        val expectedLabel = args.optString("label")
+        val text = args.optString("text")
+        val submit = args.optBoolean("submit", false)
+        val clearFirst = args.optBoolean("clear_first", false)
+
+        val element = last.elements.firstOrNull { it.number == num }
+            ?: return DirectTools.err("not_found", "Element [$num] not found.")
+        if (expectedLabel.isNotBlank() && !element.label.equals(expectedLabel, ignoreCase = true)) {
+            return DirectTools.err("label_mismatch", "Element [$num] label mismatch.")
+        }
+        if (BlockedApps.isSensitiveField(element.isPassword, element.label)) {
+            return DirectTools.err("blocked_text", "Cannot type passwords, PINs, or CVVs. Ask the user to type it.")
+        }
+        if (BlockedApps.containsLuhnCardNumber(text)) {
+            return DirectTools.err("blocked_text", "Cannot type payment card numbers.")
+        }
+
+        val ok = svc.performTypeText(element.nodeRef, text, clearFirst, submit)
+        if (!ok) {
+            return DirectTools.err("type_failed", "Could not enter text.")
+        }
+
+        val settled = awaitSettle(svc, last.signature)
+        return snapshotJson(svc, settled.first, settled.second)
+    }
+
+    private fun handleScroll(args: JsonObject): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val before = svc.captureSnapshot()
+        if (before != null && BlockedApps.isPackageBlocked(before.packageName)) {
+            return DirectTools.err("blocked_app", "This app is blocked for safety.")
+        }
+        val ok = svc.performScroll(args.optString("direction", "down"), args.optString("amount", "normal"))
+        if (!ok) return DirectTools.err("scroll_failed", "Could not scroll.")
+        val settled = awaitSettle(svc, before?.signature.orEmpty())
+        return snapshotJson(svc, settled.first, settled.second)
+    }
+
+    private fun handlePressKey(args: JsonObject): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val beforeSig = svc.getLastSnapshot()?.signature.orEmpty()
+        val ok = svc.performPressKey(args.optString("key"))
+        if (!ok) return DirectTools.err("key_failed", "Could not press key.")
+        val settled = awaitSettle(svc, beforeSig)
+        return snapshotJson(svc, settled.first, settled.second)
+    }
+
+    private fun handleWait(args: JsonObject): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val ms = args.optInt("ms", 500).coerceIn(100, 3000)
+        Thread.sleep(ms.toLong())
+        val snap = svc.captureSnapshot()
+            ?: return DirectTools.err("inspect_failed", "Could not read screen.")
+        return snapshotJson(svc, snap, screenChanged = false)
+    }
+
+    private fun handleSetVoice(rawName: String): JsonObject {
+        val normalized = JarvisVoices.normalize(rawName)
+            ?: return DirectTools.err(
+                "invalid_voice",
+                "Choose one of: ${JarvisVoices.NAMES.joinToString(", ")}"
+            )
+        onVoiceChangeRequested(normalized)
+        return DirectTools.ok("Voice switched to $normalized.")
+    }
+
+    /**
+     * Wait ~300 ms, then poll every 100 ms until unchanged for 250 ms or 1.5s timeout.
+     */
+    private fun awaitSettle(svc: JarvisAccessibilityService, beforeSig: String): Pair<ScreenSnapshot, Boolean> {
+        Thread.sleep(300)
+        val start = System.currentTimeMillis()
+        var current = svc.captureSnapshot() ?: return Pair(
+            ScreenSnapshot("", "", "", emptyList(), true, false, false, "(no screen)"),
+            false
+        )
+        var lastSig = current.signature
+        var stableSince = System.currentTimeMillis()
+
+        while (System.currentTimeMillis() - start < 1500L) {
+            Thread.sleep(100)
+            val next = svc.captureSnapshot() ?: break
+            if (next.signature != lastSig) {
+                lastSig = next.signature
+                stableSince = System.currentTimeMillis()
+                current = next
+            } else if (System.currentTimeMillis() - stableSince >= 250L) {
+                current = next
+                break
+            }
+        }
+        val changed = current.signature != beforeSig
+        return Pair(current, changed)
+    }
+
+    private fun snapshotJson(
+        svc: JarvisAccessibilityService,
+        snap: ScreenSnapshot,
+        screenChanged: Boolean
+    ): JsonObject = JsonObject().apply {
+        addProperty("ok", true)
+        addProperty("screen_changed", screenChanged)
+        addProperty("app", snap.packageName)
+        addProperty("package", snap.packageName)
+        addProperty("title", snap.title)
+        addProperty("keyboard_open", svc.isKeyboardOpen())
+        addProperty("loading", snap.loading)
+        addProperty("elements", snap.formattedText)
+    }
+
+    private fun recordLog(tool: String, ok: Boolean) {
+        synchronized(recentLog) {
+            if (recentLog.size >= MAX_LOG_ENTRIES) recentLog.removeFirst()
+            recentLog.addLast(ToolLogEntry(System.currentTimeMillis(), tool, ok))
+        }
+    }
+
+    private fun JsonObject.optString(key: String, default: String = ""): String {
+        val el = get(key) ?: return default
+        return if (el.isJsonNull) default else el.asString
+    }
+
+    private fun JsonObject.optInt(key: String, default: Int): Int {
+        val el = get(key) ?: return default
+        return if (el.isJsonNull) default else try { el.asInt } catch (_: Exception) { default }
+    }
+
+    private fun JsonObject.optIntOrNull(key: String): Int? {
+        val el = get(key) ?: return null
+        return if (el.isJsonNull) null else try { el.asInt } catch (_: Exception) { null }
+    }
+
+    private fun JsonObject.optBoolean(key: String, default: Boolean): Boolean {
+        val el = get(key) ?: return default
+        return if (el.isJsonNull) default else try { el.asBoolean } catch (_: Exception) { default }
+    }
+
+    companion object {
+        private const val STEP_BUDGET = 25
+        private const val STUCK_THRESHOLD = 3
+        private const val TOOL_TIMEOUT_MS = 5000L
+        private const val MAX_LOG_ENTRIES = 50
+    }
+}
