@@ -83,7 +83,11 @@ object ScreenInspector {
 
             val text = sanitizeLabel(node.text?.toString())
             val contentDesc = sanitizeLabel(node.contentDescription?.toString())
-            val hint = sanitizeLabel(node.hintText?.toString())
+            val hint = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                sanitizeLabel(node.hintText?.toString())
+            } else {
+                ""
+            }
             val rawLabel = when {
                 text.isNotEmpty() -> text
                 contentDesc.isNotEmpty() -> contentDesc

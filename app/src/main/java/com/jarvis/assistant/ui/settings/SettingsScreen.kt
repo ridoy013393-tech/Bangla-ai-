@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -36,51 +41,60 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.R
+import com.jarvis.assistant.data.JarvisCopy
 import com.jarvis.assistant.service.JarvisAccessibilityService
+import com.jarvis.assistant.service.JarvisNotificationListenerService
 import com.jarvis.assistant.ui.theme.LocalJarvisPalette
 
 private enum class SettingsRoute {
-    MAIN, API_KEY, VOICE, ACCESSIBILITY
+    MAIN, API_KEY, VOICE, LANGUAGE, ACCESSIBILITY, NOTIFICATIONS, PERMISSIONS, BLOCKLIST
 }
 
-/**
- * Full-screen monochrome settings with EXACTLY five rows separated by 1 px hairline dividers.
- */
 @Composable
 fun SettingsScreen(
+    copy: JarvisCopy,
     maskedApiKey: String,
     voiceName: String,
+    uiLanguage: String,
+    replyLanguage: String,
+    userName: String,
     wakeWordEnabled: Boolean,
+    bootAutoStart: Boolean,
     darkTheme: Boolean,
+    customBlockedPackages: Set<String>,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String, (String?) -> Unit) -> Unit,
     onStopPreview: () -> Unit,
+    onSetUiLanguage: (String) -> Unit,
+    onSetReplyLanguage: (String) -> Unit,
+    onSaveUserName: (String) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onToggleBootAutoStart: (Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
+    onToggleBlockedPackage: (String) -> Unit,
     onClose: () -> Unit
 ) {
     var route by remember { mutableStateOf(SettingsRoute.MAIN) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var accessibilityEnabled by remember {
-        mutableStateOf(JarvisAccessibilityService.isEnabled(context))
-    }
+
+    var accessibilityEnabled by remember { mutableStateOf(JarvisAccessibilityService.isEnabled(context)) }
+    var notificationAccessEnabled by remember { mutableStateOf(JarvisNotificationListenerService.isEnabled(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 accessibilityEnabled = JarvisAccessibilityService.isEnabled(context)
+                notificationAccessEnabled = JarvisNotificationListenerService.isEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -89,9 +103,7 @@ fun SettingsScreen(
 
     AnimatedContent(
         targetState = route,
-        transitionSpec = {
-            fadeIn(tween(220)) togetherWith fadeOut(tween(180))
-        },
+        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(160)) },
         label = "settings_route"
     ) { current ->
         when (current) {
@@ -111,32 +123,70 @@ fun SettingsScreen(
                 onBack = { route = SettingsRoute.MAIN }
             )
 
+            SettingsRoute.LANGUAGE -> LanguageAndNameView(
+                copy = copy,
+                uiLanguage = uiLanguage,
+                replyLanguage = replyLanguage,
+                userName = userName,
+                onSetUiLanguage = onSetUiLanguage,
+                onSetReplyLanguage = onSetReplyLanguage,
+                onSaveUserName = onSaveUserName,
+                onBack = { route = SettingsRoute.MAIN }
+            )
+
             SettingsRoute.ACCESSIBILITY -> AccessibilityExplainerView(
+                onBack = { route = SettingsRoute.MAIN }
+            )
+
+            SettingsRoute.NOTIFICATIONS -> NotificationAccessView(
+                copy = copy,
+                onBack = { route = SettingsRoute.MAIN }
+            )
+
+            SettingsRoute.PERMISSIONS -> SystemPermissionsView(
+                copy = copy,
+                onBack = { route = SettingsRoute.MAIN }
+            )
+
+            SettingsRoute.BLOCKLIST -> CustomBlocklistView(
+                copy = copy,
+                blockedPackages = customBlockedPackages,
+                onTogglePackage = onToggleBlockedPackage,
                 onBack = { route = SettingsRoute.MAIN }
             )
 
             SettingsRoute.MAIN -> {
                 BackHandler(onBack = onClose)
-                SettingsMainRows(
+                SettingsMainContent(
+                    copy = copy,
                     maskedApiKey = maskedApiKey,
                     voiceName = voiceName,
+                    replyLanguage = replyLanguage,
                     wakeWordEnabled = wakeWordEnabled,
+                    bootAutoStart = bootAutoStart,
                     darkTheme = darkTheme,
                     accessibilityEnabled = accessibilityEnabled,
+                    notificationAccessEnabled = notificationAccessEnabled,
+                    blockedCount = customBlockedPackages.size,
                     onOpenApiKey = { route = SettingsRoute.API_KEY },
                     onOpenVoice = { route = SettingsRoute.VOICE },
+                    onOpenLanguage = { route = SettingsRoute.LANGUAGE },
                     onToggleWakeWord = onToggleWakeWord,
+                    onToggleBootAutoStart = onToggleBootAutoStart,
                     onToggleTheme = onToggleTheme,
                     onClickPhoneControl = {
                         if (accessibilityEnabled) {
-                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
                         } else {
                             route = SettingsRoute.ACCESSIBILITY
                         }
                     },
+                    onOpenNotifications = { route = SettingsRoute.NOTIFICATIONS },
+                    onOpenPermissions = { route = SettingsRoute.PERMISSIONS },
+                    onOpenBlocklist = { route = SettingsRoute.BLOCKLIST },
                     onClose = onClose
                 )
             }
@@ -145,176 +195,170 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsMainRows(
+private fun SettingsMainContent(
+    copy: JarvisCopy,
     maskedApiKey: String,
     voiceName: String,
+    replyLanguage: String,
     wakeWordEnabled: Boolean,
+    bootAutoStart: Boolean,
     darkTheme: Boolean,
     accessibilityEnabled: Boolean,
+    notificationAccessEnabled: Boolean,
+    blockedCount: Int,
     onOpenApiKey: () -> Unit,
     onOpenVoice: () -> Unit,
+    onOpenLanguage: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onToggleBootAutoStart: (Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onClickPhoneControl: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenPermissions: () -> Unit,
+    onOpenBlocklist: () -> Unit,
     onClose: () -> Unit
 ) {
     val palette = LocalJarvisPalette.current
-    val hairline = with(LocalDensity.current) { 1.toDp() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 24.dp, vertical = 16.dp)
-            .widthIn(max = 560.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .widthIn(max = 600.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Text(copy.settings, style = MaterialTheme.typography.titleLarge, color = palette.foreground)
             Text(
-                text = stringResource(R.string.settings_label),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.foreground
-            )
-            Text(
-                text = stringResource(R.string.action_back),
+                text = copy.back,
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.secondary,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clickable(onClick = onClose)
-                    .padding(horizontal = 8.dp, vertical = 12.dp)
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
                     .testTag("settings_back")
             )
         }
 
-        Spacer(modifier = Modifier.height(40.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        // Row 1 - api key
-        HorizontalDivider(thickness = hairline, color = palette.divider)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenApiKey)
-                .padding(vertical = 22.dp)
-                .testTag("row_api_key"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.row_api_key),
-                style = MaterialTheme.typography.bodyLarge,
-                color = palette.foreground
-            )
-            Text(
-                text = maskedApiKey,
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondary
-            )
+        // Group 1: Core AI & Language
+        SettingsGroupCard {
+            SettingsValueRow(copy.rowApiKey, maskedApiKey, "row_api_key", onOpenApiKey)
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(copy.rowVoice, voiceName.lowercase(), "row_voice", onOpenVoice)
+            HorizontalDivider(color = palette.divider)
+            val langText = when (replyLanguage) {
+                "bn" -> copy.langBn
+                "en" -> copy.langEn
+                else -> copy.langAuto
+            }
+            SettingsValueRow(copy.rowLanguage, langText, "row_language", onOpenLanguage)
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(
+                copy.rowTheme,
+                if (darkTheme) copy.themeBlack else copy.themeWhite,
+                "row_theme"
+            ) { onToggleTheme(!darkTheme) }
         }
 
-        // Row 2 - voice
-        HorizontalDivider(thickness = hairline, color = palette.divider)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenVoice)
-                .padding(vertical = 22.dp)
-                .testTag("row_voice"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.row_voice),
-                style = MaterialTheme.typography.bodyLarge,
-                color = palette.foreground
-            )
-            Text(
-                text = voiceName.lowercase(),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondary
-            )
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Group 2: Always-on Background
+        SettingsGroupCard {
+            SettingsSwitchRow(copy.rowWakeWord, wakeWordEnabled, "wake_word_switch", onToggleWakeWord)
+            HorizontalDivider(color = palette.divider)
+            SettingsSwitchRow(copy.rowBootStart, bootAutoStart, "boot_start_switch", onToggleBootAutoStart)
         }
 
-        // Row 3 - wake word
-        HorizontalDivider(thickness = hairline, color = palette.divider)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggleWakeWord(!wakeWordEnabled) }
-                .padding(vertical = 14.dp)
-                .testTag("row_wake_word"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.row_wake_word),
-                style = MaterialTheme.typography.bodyLarge,
-                color = palette.foreground
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Group 3: Full Phone Control & Safety
+        SettingsGroupCard {
+            SettingsValueRow(
+                copy.rowPhoneControl,
+                if (accessibilityEnabled) copy.onLabel else copy.offLabel,
+                "row_phone_control",
+                onClickPhoneControl
             )
-            Switch(
-                checked = wakeWordEnabled,
-                onCheckedChange = onToggleWakeWord,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = palette.background,
-                    checkedTrackColor = palette.foreground,
-                    checkedBorderColor = palette.foreground,
-                    uncheckedThumbColor = palette.secondary,
-                    uncheckedTrackColor = palette.background,
-                    uncheckedBorderColor = palette.divider
-                ),
-                modifier = Modifier.testTag("wake_word_switch")
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(
+                copy.rowNotificationAccess,
+                if (notificationAccessEnabled) copy.onLabel else copy.offLabel,
+                "row_notif_access",
+                onOpenNotifications
             )
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(copy.rowSystemPerms, ">", "row_system_perms", onOpenPermissions)
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(copy.rowBlocklist, blockedCount.toString(), "row_blocklist", onOpenBlocklist)
         }
 
-        // Row 4 - theme
-        HorizontalDivider(thickness = hairline, color = palette.divider)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggleTheme(!darkTheme) }
-                .padding(vertical = 22.dp)
-                .testTag("row_theme"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.row_theme),
-                style = MaterialTheme.typography.bodyLarge,
-                color = palette.foreground
-            )
-            Text(
-                text = if (darkTheme) stringResource(R.string.theme_black) else stringResource(R.string.theme_white),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondary
-            )
-        }
+        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding())
+    }
+}
 
-        // Row 5 - phone control
-        HorizontalDivider(thickness = hairline, color = palette.divider)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClickPhoneControl)
-                .padding(vertical = 22.dp)
-                .testTag("row_phone_control"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.row_phone_control),
-                style = MaterialTheme.typography.bodyLarge,
-                color = palette.foreground
-            )
-            Text(
-                text = if (accessibilityEnabled) stringResource(R.string.state_on) else stringResource(R.string.state_off),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondary
-            )
-        }
-        HorizontalDivider(thickness = hairline, color = palette.divider)
+@Composable
+private fun SettingsGroupCard(content: @Composable () -> Unit) {
+    val palette = LocalJarvisPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(1.dp, palette.divider, RoundedCornerShape(16.dp))
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SettingsValueRow(title: String, value: String, tag: String, onClick: () -> Unit) {
+    val palette = LocalJarvisPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 18.dp)
+            .testTag(tag),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(title: String, checked: Boolean, tag: String, onCheckedChange: (Boolean) -> Unit) {
+    val palette = LocalJarvisPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.background,
+                checkedTrackColor = palette.activeAccent,
+                uncheckedThumbColor = palette.secondary,
+                uncheckedTrackColor = palette.surface
+            ),
+            modifier = Modifier.testTag(tag)
+        )
     }
 }

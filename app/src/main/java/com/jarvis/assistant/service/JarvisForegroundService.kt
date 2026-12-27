@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.example.R
@@ -17,13 +19,20 @@ import com.jarvis.assistant.JarvisApplication
 import com.jarvis.assistant.MainActivity
 
 /**
- * Microphone foreground service keeping offline Vosk wake word active with screen off.
- * Holds PARTIAL_WAKE_LOCK and displays a quiet IMPORTANCE_LOW notification with a Stop action
- * while phone automation tasks run.
+ * Always-on microphone foreground service keeping offline Vosk wake word active with screen off.
+ * Renews its partial wake lock periodically and shows a quiet IMPORTANCE_LOW notification
+ * with Listen and Stop actions.
  */
 class JarvisForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val renewHandler = Handler(Looper.getMainLooper())
+    private val renewRunnable = object : Runnable {
+        override fun run() {
+            acquireWakeLock()
+            renewHandler.postDelayed(this, WAKE_RENEW_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -31,7 +40,15 @@ class JarvisForegroundService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:wake_word").apply {
             setReferenceCounted(false)
-            acquire(60 * 60 * 1000L) // renewed when service restarts
+        }
+        acquireWakeLock()
+        renewHandler.postDelayed(renewRunnable, WAKE_RENEW_INTERVAL_MS)
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+        } catch (_: Exception) {
         }
     }
 
@@ -51,7 +68,7 @@ class JarvisForegroundService : Service() {
         }
 
         val notif = buildNotification(this, null)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             startForeground(
                 NOTIFICATION_ID,
                 notif,
@@ -60,10 +77,34 @@ class JarvisForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notif)
         }
+
+        // Ensure wake engine is running if service was restarted by system after process death
+        try {
+            val app = application as JarvisApplication
+            app.controller.ensureWakeWordRunningIfAllowed()
+        } catch (_: Exception) {
+        }
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        try {
+            val app = application as JarvisApplication
+            if (app.controller.prefs.wakeWordEnabled.value && app.controller.hasMicPermission()) {
+                val restartIntent = Intent(applicationContext, JarvisForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(restartIntent)
+                } else {
+                    startService(restartIntent)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
+        renewHandler.removeCallbacks(renewRunnable)
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
@@ -99,6 +140,8 @@ class JarvisForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "jarvis_wake_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val WAKE_LOCK_TIMEOUT_MS = 55 * 60 * 1000L
+        private const val WAKE_RENEW_INTERVAL_MS = 45 * 60 * 1000L
         private const val ACTION_STOP_TASK = "com.jarvis.assistant.ACTION_STOP_TASK"
         private const val ACTION_UPDATE_STATUS = "com.jarvis.assistant.ACTION_UPDATE_STATUS"
         private const val EXTRA_STATUS = "extra_status"
@@ -122,6 +165,17 @@ class JarvisForegroundService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val listenIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                putExtra(JarvisTileService.EXTRA_START_SESSION, true)
+            }
+            val listenPending = PendingIntent.getActivity(
+                context,
+                2,
+                listenIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val contentText = if (!taskStatus.isNullOrBlank()) {
                 taskStatus
             } else {
@@ -137,6 +191,7 @@ class JarvisForegroundService : Service() {
                 .setSilent(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .addAction(0, "Talk", listenPending)
 
             if (!taskStatus.isNullOrBlank()) {
                 val stopIntent = Intent(context, JarvisForegroundService::class.java).apply {

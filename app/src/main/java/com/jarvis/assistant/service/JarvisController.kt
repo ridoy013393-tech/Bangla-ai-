@@ -6,10 +6,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.jarvis.assistant.data.JarvisLocalStore
 import com.jarvis.assistant.data.JarvisPreferences
+import com.jarvis.assistant.data.JarvisRoutine
 import com.jarvis.assistant.data.OrbState
 import com.jarvis.assistant.live.LiveVoiceSession
 import com.jarvis.assistant.live.VoicePreviewPlayer
+import com.jarvis.assistant.tools.DirectTools
+import com.jarvis.assistant.tools.ExtraDeviceTools
+import com.jarvis.assistant.tools.ToolLogEntry
 import com.jarvis.assistant.wake.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,13 +30,17 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Serializes all microphone ownership transitions so only ONE owner (WakeWordEngine OR LiveVoiceSession)
- * ever holds AudioRecord at a time.
+ * ever holds AudioRecord at a time, and provides shared access to local store, routines, and action log.
  */
 class JarvisController(context: Context) {
 
     private val appContext = context.applicationContext
     val prefs = JarvisPreferences(appContext)
+    val localStore = JarvisLocalStore(appContext)
     val voicePreview = VoicePreviewPlayer()
+
+    private val directTools = DirectTools(appContext)
+    private val extraTools = ExtraDeviceTools(appContext, localStore, directTools)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val micMutex = Mutex()
@@ -47,6 +56,9 @@ class JarvisController(context: Context) {
 
     private val _taskStatus = MutableStateFlow<String?>(null)
     val taskStatus: StateFlow<String?> = _taskStatus.asStateFlow()
+
+    private val _actionLogs = MutableStateFlow<List<ToolLogEntry>>(emptyList())
+    val actionLogs: StateFlow<List<ToolLogEntry>> = _actionLogs.asStateFlow()
 
     private var errorClearJob: Job? = null
     private var activeSession: LiveVoiceSession? = null
@@ -86,18 +98,21 @@ class JarvisController(context: Context) {
                     return@withLock
                 }
 
-                // Synchronously stop & release WakeWordEngine BEFORE starting LiveVoiceSession
                 wakeEngine.stopSync()
 
                 val session = LiveVoiceSession(
                     context = appContext,
                     prefs = prefs,
+                    localStore = localStore,
                     onState = { st -> _orbState.value = st },
                     onAudioLevel = { lvl -> _audioLevel.value = lvl },
                     onTransientError = { msg -> showTransientError(msg) },
                     onTaskStatus = { status ->
                         _taskStatus.value = status
                         JarvisForegroundService.updateTaskNotification(appContext, status)
+                    },
+                    onLogUpdated = { entries ->
+                        _actionLogs.value = entries
                     },
                     onSessionEnded = {
                         activeSession = null
@@ -133,6 +148,17 @@ class JarvisController(context: Context) {
         JarvisForegroundService.updateTaskNotification(appContext, null)
     }
 
+    fun runRoutineNow(routine: JarvisRoutine) {
+        scope.launch {
+            val summary = extraTools.executeRoutineSteps(routine.steps)
+            val entry = ToolLogEntry(System.currentTimeMillis(), "routine:${routine.name}", true)
+            _actionLogs.value = (listOf(entry) + _actionLogs.value).take(50)
+            showTransientError(
+                if (summary.isEmpty()) routine.name else "${routine.name}: ${summary.joinToString(", ")}"
+            )
+        }
+    }
+
     fun syncWakeWordService() {
         if (prefs.wakeWordEnabled.value && hasMicPermission()) {
             startForegroundWakeService()
@@ -145,6 +171,10 @@ class JarvisController(context: Context) {
             }
             stopForegroundWakeService()
         }
+    }
+
+    fun ensureWakeWordRunningIfAllowed() {
+        scope.launch { restartWakeWordIfAllowed() }
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
@@ -195,7 +225,7 @@ class JarvisController(context: Context) {
 
     fun showTransientError(message: String) {
         errorClearJob?.cancel()
-        _transientError.value = message.lowercase()
+        _transientError.value = message
         errorClearJob = scope.launch {
             delay(4500L)
             _transientError.value = null

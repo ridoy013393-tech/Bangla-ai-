@@ -2,8 +2,12 @@ package com.jarvis.assistant.tools
 
 import android.content.Context
 import com.google.gson.JsonObject
+import com.jarvis.assistant.data.JarvisLocalStore
 import com.jarvis.assistant.data.JarvisVoices
 import com.jarvis.assistant.service.JarvisAccessibilityService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
@@ -11,17 +15,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class ToolLogEntry(val timestampMs: Long, val tool: String, val ok: Boolean)
 
 /**
- * Executes all 16 Gemini Live tools with safety guards, settling checks, stale detection,
- * 25-step budget, 3-repeat stuck detector, 5s timeout, cancel flag, and 50-entry memory ring log.
+ * Routes all Gemini Live tools (screen control, vision screenshot, direct system tools,
+ * notifications, calendar, notes, clipboard, routines) with safety guards and a reactive
+ * 50-entry in-memory action log.
  */
 class ToolDispatcher(
     context: Context,
+    localStore: JarvisLocalStore,
     private val onTaskStatus: (String?) -> Unit,
-    private val onVoiceChangeRequested: (String) -> Unit
+    private val onVoiceChangeRequested: (String) -> Unit,
+    private val onScreenshotCaptured: (ByteArray) -> Unit = {}
 ) {
     private val directTools = DirectTools(context)
+    val extraTools = ExtraDeviceTools(context, localStore, directTools)
+
     private val cancelFlag = AtomicBoolean(false)
     private val recentLog = ArrayDeque<ToolLogEntry>()
+    private val _logsFlow = MutableStateFlow<List<ToolLogEntry>>(emptyList())
+    val logsFlow: StateFlow<List<ToolLogEntry>> = _logsFlow.asStateFlow()
 
     private var stepCount = 0
     private var lastActionKey = ""
@@ -46,7 +57,9 @@ class ToolDispatcher(
             return DirectTools.err("cancelled", "Task was stopped by the user.")
         }
 
-        val isScreenTool = name in setOf("inspect_screen", "tap", "type_text", "scroll", "press_key", "wait")
+        val isScreenTool = name in setOf(
+            "inspect_screen", "take_screenshot", "tap", "type_text", "scroll", "press_key", "wait"
+        )
         if (isScreenTool) {
             stepCount++
             if (stepCount > STEP_BUDGET) {
@@ -78,6 +91,7 @@ class ToolDispatcher(
     private fun executeInternal(name: String, args: JsonObject): JsonObject {
         return when (name) {
             "inspect_screen" -> handleInspect()
+            "take_screenshot" -> handleScreenshot()
             "tap" -> handleTap(args)
             "type_text" -> handleTypeText(args)
             "scroll" -> handleScroll(args)
@@ -91,6 +105,10 @@ class ToolDispatcher(
                 direction = args.optString("direction").ifBlank { null }
             )
             "set_flashlight" -> directTools.setFlashlight(args.optBoolean("on", false))
+            "set_brightness" -> extraTools.setBrightness(args.optInt("percent", 50))
+            "set_dnd" -> extraTools.setDnd(args.optBoolean("on", true))
+            "set_ringer_mode" -> extraTools.setRingerMode(args.optString("mode", "normal"))
+            "open_system_panel" -> extraTools.openSystemPanel(args.optString("panel", "settings"))
             "set_alarm" -> directTools.setAlarm(
                 hour = args.optInt("hour", 7),
                 minute = args.optInt("minute", 0),
@@ -100,10 +118,41 @@ class ToolDispatcher(
                 seconds = args.optInt("seconds", 60),
                 label = args.optString("label").ifBlank { null }
             )
+            "search_contacts" -> extraTools.searchContacts(args.optString("query"))
             "call_contact" -> directTools.callContact(
                 nameOrNumber = args.optString("name"),
                 userConfirmed = args.optBoolean("user_confirmed", false)
             )
+            "send_sms" -> extraTools.sendSms(
+                recipient = args.optString("recipient"),
+                message = args.optString("message"),
+                userConfirmed = args.optBoolean("user_confirmed", false)
+            )
+            "read_notifications" -> extraTools.readNotifications(
+                limit = args.optInt("limit", 8),
+                appFilter = args.optString("app_filter").ifBlank { null }
+            )
+            "reply_notification" -> extraTools.replyNotification(
+                id = args.optString("id"),
+                message = args.optString("message"),
+                userConfirmed = args.optBoolean("user_confirmed", false)
+            )
+            "read_calendar_events" -> extraTools.readCalendarEvents(args.optInt("limit", 10))
+            "create_calendar_event" -> extraTools.createCalendarEvent(
+                title = args.optString("title"),
+                startMillis = args.optLongOrNull("start_millis"),
+                durationMinutes = args.optInt("duration_minutes", 60),
+                notes = args.optString("notes").ifBlank { null }
+            )
+            "save_note" -> extraTools.saveNote(args.optString("text"))
+            "list_notes" -> extraTools.listNotes()
+            "delete_note" -> extraTools.deleteNote(
+                id = args.optString("id"),
+                userConfirmed = args.optBoolean("user_confirmed", false)
+            )
+            "read_clipboard" -> extraTools.readClipboard()
+            "copy_to_clipboard" -> extraTools.copyToClipboard(args.optString("text"))
+            "run_routine" -> extraTools.runRoutine(args.optString("name"))
             "set_voice" -> handleSetVoice(args.optString("name"))
             "task_done" -> {
                 resetTaskBudget()
@@ -125,6 +174,15 @@ class ToolDispatcher(
         return snapshotJson(svc, snap, screenChanged = true)
     }
 
+    private fun handleScreenshot(): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val jpeg = svc.captureScreenshotJpeg()
+            ?: return DirectTools.err("screenshot_unavailable", "Screenshot unavailable or blocked on this app (requires Android 11+).")
+        onScreenshotCaptured(jpeg)
+        return DirectTools.ok("Screenshot sent for visual inspection.")
+    }
+
     private fun handleTap(args: JsonObject): JsonObject {
         val svc = JarvisAccessibilityService.instance
             ?: return DirectTools.err("accessibility_off", "Phone control is off.")
@@ -141,7 +199,7 @@ class ToolDispatcher(
 
         val num = args.optInt("number", -1)
         val expectedLabel = args.optString("label")
-        val element = last.elements.firstOrNull { it.number == num }
+        val element = currentCheck.elements.firstOrNull { it.number == num }
             ?: return DirectTools.err("not_found", "Element [$num] not found.")
 
         if (expectedLabel.isNotBlank() && !element.label.equals(expectedLabel, ignoreCase = true)) {
@@ -172,13 +230,18 @@ class ToolDispatcher(
             return DirectTools.err("blocked_app", "This app is blocked for safety.")
         }
 
+        val currentCheck = svc.captureSnapshot()
+        if (currentCheck == null || currentCheck.signature != last.signature) {
+            return DirectTools.err("stale_screen", "Screen changed. Call inspect_screen again.")
+        }
+
         val num = args.optInt("number", -1)
         val expectedLabel = args.optString("label")
         val text = args.optString("text")
         val submit = args.optBoolean("submit", false)
         val clearFirst = args.optBoolean("clear_first", false)
 
-        val element = last.elements.firstOrNull { it.number == num }
+        val element = currentCheck.elements.firstOrNull { it.number == num }
             ?: return DirectTools.err("not_found", "Element [$num] not found.")
         if (expectedLabel.isNotBlank() && !element.label.equals(expectedLabel, ignoreCase = true)) {
             return DirectTools.err("label_mismatch", "Element [$num] label mismatch.")
@@ -191,9 +254,7 @@ class ToolDispatcher(
         }
 
         val ok = svc.performTypeText(element.nodeRef, text, clearFirst, submit)
-        if (!ok) {
-            return DirectTools.err("type_failed", "Could not enter text.")
-        }
+        if (!ok) return DirectTools.err("type_failed", "Could not enter text.")
 
         val settled = awaitSettle(svc, last.signature)
         return snapshotJson(svc, settled.first, settled.second)
@@ -242,9 +303,6 @@ class ToolDispatcher(
         return DirectTools.ok("Voice switched to $normalized.")
     }
 
-    /**
-     * Wait ~300 ms, then poll every 100 ms until unchanged for 250 ms or 1.5s timeout.
-     */
     private fun awaitSettle(svc: JarvisAccessibilityService, beforeSig: String): Pair<ScreenSnapshot, Boolean> {
         Thread.sleep(300)
         val start = System.currentTimeMillis()
@@ -267,8 +325,7 @@ class ToolDispatcher(
                 break
             }
         }
-        val changed = current.signature != beforeSig
-        return Pair(current, changed)
+        return Pair(current, current.signature != beforeSig)
     }
 
     private fun snapshotJson(
@@ -286,10 +343,13 @@ class ToolDispatcher(
         addProperty("elements", snap.formattedText)
     }
 
+    fun recordExternalAction(tool: String, ok: Boolean) = recordLog(tool, ok)
+
     private fun recordLog(tool: String, ok: Boolean) {
         synchronized(recentLog) {
-            if (recentLog.size >= MAX_LOG_ENTRIES) recentLog.removeFirst()
-            recentLog.addLast(ToolLogEntry(System.currentTimeMillis(), tool, ok))
+            if (recentLog.size >= MAX_LOG_ENTRIES) recentLog.removeLast()
+            recentLog.addFirst(ToolLogEntry(System.currentTimeMillis(), tool, ok))
+            _logsFlow.value = recentLog.toList()
         }
     }
 
@@ -306,6 +366,11 @@ class ToolDispatcher(
     private fun JsonObject.optIntOrNull(key: String): Int? {
         val el = get(key) ?: return null
         return if (el.isJsonNull) null else try { el.asInt } catch (_: Exception) { null }
+    }
+
+    private fun JsonObject.optLongOrNull(key: String): Long? {
+        val el = get(key) ?: return null
+        return if (el.isJsonNull) null else try { el.asLong } catch (_: Exception) { null }
     }
 
     private fun JsonObject.optBoolean(key: String, default: Boolean): Boolean {

@@ -3,21 +3,26 @@ package com.jarvis.assistant.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.provider.Settings
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvis.assistant.tools.BlockedApps
 import com.jarvis.assistant.tools.ScreenInspector
 import com.jarvis.assistant.tools.ScreenSnapshot
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * AccessibilityService providing screen element inspection and controlled taps/typing/scrolls
- * on its dedicated HandlerThread.
+ * AccessibilityService providing screen inspection, Android 11+ screenshot vision capture,
+ * and controlled tap/type/scroll/key actions on its dedicated HandlerThread.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -36,7 +41,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Screen snapshots are pulled on demand via ToolDispatcher.
+        // Snapshots are pulled on demand via ToolDispatcher.
     }
 
     override fun onInterrupt() {
@@ -70,6 +75,68 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
         latch.await(2, TimeUnit.SECONDS)
         return result
+    }
+
+    /**
+     * Captures a compressed JPEG screenshot on Android 11+ for Gemini Live vision.
+     * Strictly refuses to capture blocked banking/payment/password apps.
+     */
+    fun captureScreenshotJpeg(maxWidth: Int = 720, quality: Int = 68): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        if (BlockedApps.isPackageBlocked(currentPkg)) return null
+
+        val latch = CountDownLatch(1)
+        var jpegBytes: ByteArray? = null
+
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        try {
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                result.hardwareBuffer,
+                                result.colorSpace
+                            )
+                            result.hardwareBuffer.close()
+                            if (hwBitmap != null) {
+                                val soft = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                hwBitmap.recycle()
+                                if (soft != null) {
+                                    val scaled = if (soft.width > maxWidth) {
+                                        val ratio = maxWidth.toFloat() / soft.width.toFloat()
+                                        val targetH = (soft.height * ratio).toInt().coerceAtLeast(1)
+                                        Bitmap.createScaledBitmap(soft, maxWidth, targetH, true).also {
+                                            if (it !== soft) soft.recycle()
+                                        }
+                                    } else {
+                                        soft
+                                    }
+                                    val baos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                    scaled.recycle()
+                                    jpegBytes = baos.toByteArray()
+                                }
+                            }
+                        } catch (_: Exception) {
+                            jpegBytes = null
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+            latch.await(3, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            return null
+        }
+        return jpegBytes
     }
 
     fun isKeyboardOpen(): Boolean {
@@ -119,7 +186,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (ok && submit) {
+        if (ok && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             } catch (_: Exception) {
@@ -146,7 +213,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             "up" -> listOf(cx, cy - dy, cx, cy + dy)
             "left" -> listOf(cx - dx, cy, cx + dx, cy)
             "right" -> listOf(cx + dx, cy, cx - dx, cy)
-            else -> listOf(cx, cy + dy, cx, cy - dy) // down
+            else -> listOf(cx, cy + dy, cx, cy - dy)
         }
 
         val path = Path().apply {
@@ -165,9 +232,13 @@ class JarvisAccessibilityService : AccessibilityService() {
             "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
             "enter" -> {
-                val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                if (focused != null) {
-                    focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (focused != null) {
+                        focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }

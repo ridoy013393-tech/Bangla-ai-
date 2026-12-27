@@ -50,10 +50,17 @@ object BlockedApps {
         "transfer", "delete", "remove", "unsend"
     )
 
+    @Volatile
+    private var customBlockedPackages: Set<String> = emptySet()
+
+    fun setCustomBlockedPackages(packages: Set<String>) {
+        customBlockedPackages = packages.map { it.lowercase() }.toSet()
+    }
+
     fun isPackageBlocked(packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return false
         val lower = packageName.lowercase()
-        if (lower in BLOCKED_PACKAGES) return true
+        if (lower in BLOCKED_PACKAGES || lower in customBlockedPackages) return true
         return BLOCKED_KEYWORDS.any { keyword -> lower.contains(keyword) }
     }
 

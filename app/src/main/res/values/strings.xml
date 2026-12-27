@@ -11,7 +11,8 @@
     <string name="notification_listening">listening for hey jarvis</string>
     <string name="notification_action_stop">Stop</string>
     <string name="accessibility_service_label">Jarvis</string>
-    <string name="accessibility_service_description">Lets Jarvis read screen elements and tap, type, or scroll when you ask it to control your phone. Sensitive apps like banking and passwords are blocked.</string>
+    <string name="notification_listener_label">Jarvis Notifications</string>
+    <string name="accessibility_service_description">Lets Jarvis read screen elements, take screenshots when asked, and tap, type, or scroll on your phone. Sensitive apps like banking and passwords are blocked.</string>
     <string name="row_api_key">api key</string>
     <string name="row_voice">voice</string>
     <string name="row_wake_word">wake word</string>
@@ -20,8 +21,8 @@
     <string name="not_set">not set</string>
     <string name="theme_black">black</string>
     <string name="theme_white">white</string>
-    <string name="state_on">on</string>
-    <string name="state_off">off</string>
+    <string name="phone_control_on">on</string>
+    <string name="phone_control_off">off</string>
     <string name="action_paste">paste</string>
     <string name="action_clear">clear</string>
     <string name="action_save">save</string>

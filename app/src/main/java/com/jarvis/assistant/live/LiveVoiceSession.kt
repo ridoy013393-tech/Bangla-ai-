@@ -6,9 +6,11 @@ import com.jarvis.assistant.audio.AudioSessionRouter
 import com.jarvis.assistant.audio.ChimePlayer
 import com.jarvis.assistant.audio.MicRecorder
 import com.jarvis.assistant.audio.PcmPlayer
+import com.jarvis.assistant.data.JarvisLocalStore
 import com.jarvis.assistant.data.JarvisPreferences
 import com.jarvis.assistant.data.OrbState
 import com.jarvis.assistant.tools.ToolDispatcher
+import com.jarvis.assistant.tools.ToolLogEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,15 +21,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Manages a single active Gemini Live voice call: audio routing, mic capture,
- * low-latency playback, silence timeout, reconnects, tool execution, and mid-call voice switching.
+ * low-latency playback, silence timeout, reconnects, tool execution, vision frames,
+ * and mid-call voice switching.
  */
 class LiveVoiceSession(
     context: Context,
     private val prefs: JarvisPreferences,
+    localStore: JarvisLocalStore,
     private val onState: (OrbState) -> Unit,
     private val onAudioLevel: (Float) -> Unit,
     private val onTransientError: (String) -> Unit,
     private val onTaskStatus: (String?) -> Unit,
+    private val onLogUpdated: (List<ToolLogEntry>) -> Unit,
     private val onSessionEnded: () -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -54,11 +59,15 @@ class LiveVoiceSession(
 
     val toolDispatcher = ToolDispatcher(
         context = context,
+        localStore = localStore,
         onTaskStatus = onTaskStatus,
         onVoiceChangeRequested = { newVoice ->
             prefs.setVoiceName(newVoice)
             nextVoiceName = newVoice
             pendingVoiceSwitch.set(true)
+        },
+        onScreenshotCaptured = { jpeg ->
+            client?.sendImageFrame(jpeg)
         }
     )
 
@@ -168,7 +177,6 @@ class LiveVoiceSession(
                     if (pendingVoiceSwitch.compareAndSet(true, false)) {
                         val targetVoice = nextVoiceName ?: prefs.voiceName.value
                         scope.launch {
-                            // Let confirmation turn finish playing before reconnecting
                             var waited = 0
                             while (player?.hasPendingAudio() == true && waited < 4000) {
                                 delay(80)
@@ -187,6 +195,7 @@ class LiveVoiceSession(
                     if (!isSpeakingNow) onState(OrbState.THINKING)
                     scope.launch {
                         val response = toolDispatcher.dispatch(name, args)
+                        onLogUpdated(toolDispatcher.getRecentLogs())
                         lastActivityMs = System.currentTimeMillis()
                         if (active.get()) {
                             liveClient.sendToolResponse(callId, name, response)
