@@ -1,17 +1,30 @@
 package com.jarvis.assistant.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.telecom.TelecomManager
+import androidx.core.content.ContextCompat
+import com.jarvis.assistant.JarvisApplication
+import com.jarvis.assistant.automation.AutoReplyEngine
 import com.jarvis.assistant.tools.BlockedApps
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 
 data class JarvisNotificationItem(
@@ -21,7 +34,8 @@ data class JarvisNotificationItem(
     val sender: String,
     val text: String,
     val timestampMs: Long,
-    val canReply: Boolean
+    val canReply: Boolean,
+    val isCall: Boolean = false
 )
 
 private data class ReplyActionRef(
@@ -30,10 +44,13 @@ private data class ReplyActionRef(
 )
 
 /**
- * Listens for non-sensitive incoming notifications, maintains an in-memory buffer of the last 25 items,
- * and allows user-confirmed replies via RemoteInput.
+ * Listens for non-sensitive incoming notifications AND incoming call notifications (Phone, imo,
+ * WhatsApp, Messenger), supports manual inline replies, opt-in Gemini/template smart auto-reply
+ * with loop protection, and Busy Mode incoming-call handling.
  */
 class JarvisNotificationListenerService : NotificationListenerService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -50,36 +67,35 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         val pkg = posted.packageName ?: return
         if (pkg == packageName) return
         if (BlockedApps.isPackageBlocked(pkg)) return
-        if (posted.isOngoing) return
 
-        val extras = posted.notification.extras ?: return
+        val notification = posted.notification ?: return
+        val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val body = bigText.ifEmpty {
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         }
+
+        val isIncomingCall = isCallNotification(pkg, notification, body)
+        if (posted.isOngoing && !isIncomingCall) return
         if (title.isEmpty() && body.isEmpty()) return
 
         // Skip sensitive OTP / password notifications to protect user security
         val combinedLower = "$title $body".lowercase()
-        if (SENSITIVE_WORDS.any { combinedLower.contains(it) }) return
+        if (!isIncomingCall && SENSITIVE_WORDS.any { combinedLower.contains(it) }) return
 
-        val replyRef = findReplyAction(posted.notification)
-        val appLabel = try {
-            val ai = packageManager.getApplicationInfo(pkg, 0)
-            packageManager.getApplicationLabel(ai).toString()
-        } catch (_: Exception) {
-            pkg.substringAfterLast('.')
-        }
+        val replyRef = findReplyAction(notification)
+        val appLabel = resolveAppLabel(pkg)
 
         val item = JarvisNotificationItem(
             id = posted.key,
             packageName = pkg,
             appLabel = appLabel,
             sender = title.take(60),
-            text = body.replace('\n', ' ').take(200),
+            text = body.replace('\n', ' ').take(220),
             timestampMs = posted.postTime,
-            canReply = replyRef != null
+            canReply = replyRef != null,
+            isCall = isIncomingCall
         )
 
         synchronized(buffer) {
@@ -94,6 +110,62 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             }
             _notifications.value = buffer.toList()
         }
+
+        val controller = (application as? JarvisApplication)?.controller ?: return
+        val prefs = controller.prefs
+
+        if (isIncomingCall && prefs.busyModeEnabled.value) {
+            handleBusyIncomingCall(
+                key = "$pkg:${item.sender.lowercase()}",
+                notificationId = item.id,
+                appLabel = appLabel,
+                sender = item.sender.ifBlank { appLabel },
+                notification = notification,
+                replyRef = replyRef
+            )
+            return
+        }
+
+        if (!isIncomingCall && replyRef != null && prefs.autoReplyEnabled.value) {
+            val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
+            if (prefs.skipGroupChats.value && isGroup) return
+            if (pkg !in prefs.autoReplyApps.value) return
+            val excluded = prefs.excludedContacts.value
+                .split(',')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+            if (excluded.any { item.sender.lowercase().contains(it) }) return
+            if (!AutoReplyEngine.canAutoReplySender("$pkg:${item.sender.lowercase()}")) return
+
+            val apiKey = prefs.getApiKey()
+            val useAi = prefs.autoReplyAiMode.value
+            val replyLang = prefs.language.value
+            val template = prefs.autoReplyTemplate.value
+            val busyNow = prefs.busyModeEnabled.value
+
+            scope.launch {
+                val replyText = AutoReplyEngine.generateReplyBlocking(
+                    apiKey = apiKey,
+                    useAi = useAi,
+                    replyLanguage = replyLang,
+                    appLabel = appLabel,
+                    sender = item.sender,
+                    incomingText = item.text,
+                    template = template,
+                    busyMode = busyNow
+                )
+                val sent = sendReply(item.id, replyText)
+                if (sent) {
+                    controller.localStore.recordAutomationEvent(
+                        appLabel = appLabel,
+                        sender = item.sender.ifBlank { appLabel },
+                        action = if (useAi && apiKey.isNotBlank()) "ai_reply" else "template_reply",
+                        sentText = replyText
+                    )
+                    controller.recordExternalAction("auto_reply:$appLabel", true)
+                }
+            }
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -105,6 +177,110 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun handleBusyIncomingCall(
+        key: String,
+        notificationId: String,
+        appLabel: String,
+        sender: String,
+        notification: Notification,
+        replyRef: ReplyActionRef?
+    ) {
+        if (!AutoReplyEngine.canHandleCall(key)) return
+        val controller = (application as? JarvisApplication)?.controller ?: return
+        val prefs = controller.prefs
+        val mode = prefs.busyCallAction.value
+        val busyMsg = prefs.busyCallMessage.value.ifBlank { "আমি এখন ব্যস্ত আছি, পরে কল দেব।" }
+        val isBn = prefs.uiLanguage.value != "en"
+
+        val answerAction = findCallAction(notification, listOf("answer", "accept", "pick", "রিসিভ", "উত্তর"))
+        val declineAction = findCallAction(notification, listOf("decline", "reject", "hang", "dismiss", "কাট", "বাতিল"))
+
+        when (mode) {
+            AutoReplyEngine.CALL_ACTION_ANSWER_SPEAKER_TTS -> {
+                var answered = false
+                if (answerAction != null) {
+                    try {
+                        answerAction.actionIntent.send()
+                        answered = true
+                    } catch (_: Exception) {
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    try {
+                        val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                        @Suppress("DEPRECATION")
+                        tm.acceptRingingCall()
+                        answered = true
+                    } catch (_: Exception) {
+                    }
+                }
+                if (answered) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        AutoReplyEngine.speakBusyAnnouncement(this, busyMsg, isBn)
+                    }, 1200L)
+                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_answer_tts", busyMsg)
+                    controller.recordExternalAction("busy_call:$appLabel", true)
+                } else if (replyRef != null && sendReply(notificationId, busyMsg)) {
+                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_reply", busyMsg)
+                    controller.recordExternalAction("busy_reply:$appLabel", true)
+                }
+            }
+
+            AutoReplyEngine.CALL_ACTION_NOTIFY_REPLY -> {
+                if (replyRef != null && sendReply(notificationId, busyMsg)) {
+                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_reply", busyMsg)
+                    controller.recordExternalAction("busy_reply:$appLabel", true)
+                } else {
+                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_alert", busyMsg)
+                }
+            }
+
+            else -> { // CALL_ACTION_DECLINE_REPLY
+                var declined = false
+                if (declineAction != null) {
+                    try {
+                        declineAction.actionIntent.send()
+                        declined = true
+                    } catch (_: Exception) {
+                    }
+                }
+                val replied = if (replyRef != null) sendReply(notificationId, busyMsg) else false
+                val tag = when {
+                    declined && replied -> "busy_decline_reply"
+                    declined -> "busy_decline"
+                    replied -> "busy_reply"
+                    else -> "busy_seen"
+                }
+                controller.localStore.recordAutomationEvent(appLabel, sender, tag, busyMsg)
+                controller.recordExternalAction("busy_call:$appLabel", declined || replied)
+            }
+        }
+    }
+
+    private fun isCallNotification(pkg: String, notification: Notification, body: String): Boolean {
+        if (notification.category == Notification.CATEGORY_CALL) return true
+        val lowerBody = body.lowercase()
+        val isCallApp = pkg.contains("imo") || pkg.contains("whatsapp") ||
+            pkg.contains("orca") || pkg.contains("dialer") || pkg.contains("telecom") ||
+            pkg.contains("phone") || pkg.contains("telegram")
+        if (!isCallApp) return false
+        val hasCallWords = lowerBody.contains("incoming") || lowerBody.contains("calling") ||
+            lowerBody.contains("voice call") || lowerBody.contains("video call") ||
+            lowerBody.contains("কল আসছে") || lowerBody.contains("কল")
+        val hasAnswerOrDecline = findCallAction(notification, listOf("answer", "accept", "decline", "reject")) != null
+        return hasCallWords && hasAnswerOrDecline
+    }
+
+    private fun findCallAction(notification: Notification, keywords: List<String>): Notification.Action? {
+        val actions = notification.actions ?: return null
+        return actions.firstOrNull { action ->
+            val label = action.title?.toString()?.lowercase().orEmpty()
+            keywords.any { kw -> label.contains(kw) }
+        }
+    }
+
     private fun findReplyAction(notification: Notification): ReplyActionRef? {
         val actions = notification.actions ?: return null
         for (action in actions) {
@@ -113,6 +289,15 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             return ReplyActionRef(action, firstInput)
         }
         return null
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        return try {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        } catch (_: Exception) {
+            pkg.substringAfterLast('.')
+        }
     }
 
     fun sendReply(notificationId: String, message: String): Boolean {
@@ -131,8 +316,10 @@ class JarvisNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
-        private const val MAX_ITEMS = 25
-        private val SENSITIVE_WORDS = listOf("otp", "verification code", "one-time", "passcode", "pin code", "cvv", "2fa")
+        private const val MAX_ITEMS = 30
+        private val SENSITIVE_WORDS = listOf(
+            "otp", "verification code", "one-time", "passcode", "pin code", "cvv", "2fa"
+        )
 
         private val buffer = ArrayDeque<JarvisNotificationItem>()
         private val replyActions = mutableMapOf<String, ReplyActionRef>()

@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ApiKeyView(
     initialMasked: String,
+    savedApiKey: String = "",
     voiceName: String,
     onSave: (String) -> Unit,
     onClear: () -> Unit,
@@ -206,7 +207,7 @@ fun ApiKeyView(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clickable(enabled = !testing) {
-                        val keyToTest = input.trim()
+                        val keyToTest = input.trim().ifEmpty { savedApiKey.trim() }
                         if (keyToTest.isEmpty()) {
                             testStatus = "failed"
                             return@clickable

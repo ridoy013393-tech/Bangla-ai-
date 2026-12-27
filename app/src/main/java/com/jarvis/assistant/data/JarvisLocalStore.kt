@@ -22,6 +22,15 @@ data class JarvisRoutine(
     val builtIn: Boolean = false
 )
 
+data class JarvisAutomationEvent(
+    val id: String,
+    val appLabel: String,
+    val sender: String,
+    val action: String,
+    val sentText: String,
+    val timestampMs: Long
+)
+
 /**
  * Persists quick notes and multi-step routines locally as JSON in private SharedPreferences.
  */
@@ -35,6 +44,12 @@ class JarvisLocalStore(context: Context) {
 
     private val _routines = MutableStateFlow(loadRoutines())
     val routines: StateFlow<List<JarvisRoutine>> = _routines.asStateFlow()
+
+    private val _smsTemplates = MutableStateFlow(loadTemplates())
+    val smsTemplates: StateFlow<List<String>> = _smsTemplates.asStateFlow()
+
+    private val _automationEvents = MutableStateFlow(loadAutomationEvents())
+    val automationEvents: StateFlow<List<JarvisAutomationEvent>> = _automationEvents.asStateFlow()
 
     fun addNote(text: String): JarvisNote {
         val cleaned = text.trim()
@@ -77,6 +92,39 @@ class JarvisLocalStore(context: Context) {
         if (next.size == before.size) return false
         saveRoutines(next)
         return true
+    }
+
+    fun addSmsTemplate(text: String) {
+        val cleaned = text.trim().take(200)
+        if (cleaned.isEmpty()) return
+        val next = (_smsTemplates.value + cleaned).distinct().take(15)
+        prefs.edit { putString(KEY_TEMPLATES, gson.toJson(next)) }
+        _smsTemplates.value = next
+    }
+
+    fun deleteSmsTemplate(text: String) {
+        val next = _smsTemplates.value.filterNot { it == text }
+        prefs.edit { putString(KEY_TEMPLATES, gson.toJson(next)) }
+        _smsTemplates.value = next
+    }
+
+    fun recordAutomationEvent(appLabel: String, sender: String, action: String, sentText: String) {
+        val evt = JarvisAutomationEvent(
+            id = UUID.randomUUID().toString().take(8),
+            appLabel = appLabel.take(30),
+            sender = sender.take(50),
+            action = action,
+            sentText = sentText.take(180),
+            timestampMs = System.currentTimeMillis()
+        )
+        val next = (listOf(evt) + _automationEvents.value).take(40)
+        prefs.edit { putString(KEY_AUTOMATION_LOG, gson.toJson(next)) }
+        _automationEvents.value = next
+    }
+
+    fun clearAutomationEvents() {
+        prefs.edit { remove(KEY_AUTOMATION_LOG) }
+        _automationEvents.value = emptyList()
     }
 
     private fun saveNotes(list: List<JarvisNote>) {
@@ -135,12 +183,48 @@ class JarvisLocalStore(context: Context) {
             name = "Torch & Quiet",
             steps = listOf("flash_on", "vol_20"),
             builtIn = true
+        ),
+        JarvisRoutine(
+            id = "busy_focus",
+            name = "Busy Focus",
+            steps = listOf("busy_on", "auto_reply_on", "dnd_on", "vol_15"),
+            builtIn = true
         )
     )
+
+    private fun loadTemplates(): List<String> {
+        val raw = prefs.getString(KEY_TEMPLATES, null)
+        if (raw.isNullOrBlank()) return defaultTemplates()
+        return try {
+            val type = object : TypeToken<List<String>>() {}.type
+            gson.fromJson<List<String>>(raw, type)?.takeIf { it.isNotEmpty() } ?: defaultTemplates()
+        } catch (_: Exception) {
+            defaultTemplates()
+        }
+    }
+
+    private fun defaultTemplates(): List<String> = listOf(
+        "এখন একটু ব্যস্ত আছি, পরে কল দিচ্ছি।",
+        "মিটিংয়ে আছি, জরুরি হলে মেসেজ করুন।",
+        "ড্রাইভ করছি, পৌঁছে কথা বলব।",
+        "I'm busy right now, I'll call you back soon."
+    )
+
+    private fun loadAutomationEvents(): List<JarvisAutomationEvent> {
+        val raw = prefs.getString(KEY_AUTOMATION_LOG, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<JarvisAutomationEvent>>() {}.type
+            gson.fromJson<List<JarvisAutomationEvent>>(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     companion object {
         private const val PREFS_NAME = "jarvis_local_store"
         private const val KEY_NOTES = "notes_json"
         private const val KEY_ROUTINES = "routines_json"
+        private const val KEY_TEMPLATES = "sms_templates_json"
+        private const val KEY_AUTOMATION_LOG = "automation_log_json"
     }
 }

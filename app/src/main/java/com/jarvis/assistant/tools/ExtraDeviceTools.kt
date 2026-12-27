@@ -19,7 +19,16 @@ import androidx.core.net.toUri
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.jarvis.assistant.data.JarvisLocalStore
+import com.jarvis.assistant.data.JarvisPreferences
+import com.jarvis.assistant.service.JarvisAccessibilityService
 import com.jarvis.assistant.service.JarvisNotificationListenerService
+
+data class CalendarEventItem(
+    val id: Long,
+    val title: String,
+    val startMillis: Long,
+    val notes: String
+)
 
 /**
  * Extended phone control tools: brightness, DND, ringer, system panels, SMS, contact search,
@@ -28,7 +37,8 @@ import com.jarvis.assistant.service.JarvisNotificationListenerService
 class ExtraDeviceTools(
     context: Context,
     private val localStore: JarvisLocalStore,
-    private val directTools: DirectTools
+    private val directTools: DirectTools,
+    private val prefs: JarvisPreferences? = null
 ) {
     private val appContext = context.applicationContext
 
@@ -253,35 +263,57 @@ class ExtraDeviceTools(
             PermissionProxyActivity.launchIfMissing(appContext, Manifest.permission.READ_CALENDAR)
             return DirectTools.err("permission_needed", "Calendar permission requested.")
         }
-        val now = System.currentTimeMillis()
-        val end = now + 48L * 60L * 60L * 1000L
+        val items = readCalendarEventItems(limit.coerceIn(1, 20), daysAhead = 7)
         val arr = JsonArray()
-        val cursor = appContext.contentResolver.query(
-            CalendarContract.Events.CONTENT_URI,
-            arrayOf(
-                CalendarContract.Events.TITLE,
-                CalendarContract.Events.DTSTART,
-                CalendarContract.Events.DESCRIPTION
-            ),
-            "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?",
-            arrayOf(now.toString(), end.toString()),
-            "${CalendarContract.Events.DTSTART} ASC"
-        ) ?: return DirectTools.err("calendar_failed", "Could not read calendar.")
-
-        cursor.use {
-            var count = 0
-            while (it.moveToNext() && count < limit.coerceIn(1, 20)) {
-                arr.add(JsonObject().apply {
-                    addProperty("title", it.getString(0) ?: "")
-                    addProperty("start_millis", it.getLong(1))
-                    addProperty("notes", it.getString(2) ?: "")
-                })
-                count++
-            }
+        items.forEach { ev ->
+            arr.add(JsonObject().apply {
+                addProperty("id", ev.id)
+                addProperty("title", ev.title)
+                addProperty("start_millis", ev.startMillis)
+                addProperty("notes", ev.notes)
+            })
         }
         return JsonObject().apply {
             addProperty("ok", true)
             add("events", arr)
+        }
+    }
+
+    fun readCalendarEventItems(limit: Int = 20, daysAhead: Int = 7): List<CalendarEventItem> {
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return emptyList()
+        }
+        val now = System.currentTimeMillis()
+        val end = now + daysAhead.toLong() * 24L * 60L * 60L * 1000L
+        val out = mutableListOf<CalendarEventItem>()
+        return try {
+            val cursor = appContext.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Events._ID,
+                    CalendarContract.Events.TITLE,
+                    CalendarContract.Events.DTSTART,
+                    CalendarContract.Events.DESCRIPTION
+                ),
+                "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?",
+                arrayOf(now.toString(), end.toString()),
+                "${CalendarContract.Events.DTSTART} ASC"
+            ) ?: return emptyList()
+            cursor.use {
+                while (it.moveToNext() && out.size < limit) {
+                    out.add(
+                        CalendarEventItem(
+                            id = it.getLong(0),
+                            title = it.getString(1) ?: "(untitled)",
+                            startMillis = it.getLong(2),
+                            notes = it.getString(3) ?: ""
+                        )
+                    )
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -395,6 +427,47 @@ class ExtraDeviceTools(
         }
     }
 
+    fun setBusyMode(on: Boolean, customMessage: String?): JsonObject {
+        val p = prefs ?: return DirectTools.err("unavailable", "Preferences unavailable.")
+        p.setBusyModeEnabled(on)
+        if (!customMessage.isNullOrBlank()) p.setBusyCallMessage(customMessage)
+        return DirectTools.ok(
+            if (on) "Busy mode enabled." else "Busy mode disabled."
+        )
+    }
+
+    fun setAutoReply(on: Boolean, template: String?): JsonObject {
+        val p = prefs ?: return DirectTools.err("unavailable", "Preferences unavailable.")
+        p.setAutoReplyEnabled(on)
+        if (!template.isNullOrBlank()) p.setAutoReplyTemplate(template)
+        return DirectTools.ok(
+            if (on) "Smart auto-reply enabled." else "Smart auto-reply disabled."
+        )
+    }
+
+    fun listRoutines(): JsonObject {
+        val arr = JsonArray()
+        localStore.routines.value.forEach { r ->
+            arr.add(JsonObject().apply {
+                addProperty("name", r.name)
+                addProperty("steps", r.steps.joinToString(", "))
+            })
+        }
+        return JsonObject().apply {
+            addProperty("ok", true)
+            add("routines", arr)
+        }
+    }
+
+    fun createRoutine(name: String, rawSteps: String): JsonObject {
+        val steps = rawSteps.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotBlank() }
+        if (name.isBlank() || steps.isEmpty()) {
+            return DirectTools.err("invalid_args", "Provide a routine name and comma-separated steps.")
+        }
+        val created = localStore.addRoutine(name, steps)
+        return DirectTools.ok("Routine '${created.name}' created.")
+    }
+
     fun runRoutine(name: String): JsonObject {
         val routine = localStore.findRoutine(name)
             ?: return DirectTools.err("not_found", "Routine '$name' not found.")
@@ -407,14 +480,27 @@ class ExtraDeviceTools(
         for (raw in steps) {
             val step = raw.trim().lowercase()
             when {
+                step == "busy_on" -> { prefs?.setBusyModeEnabled(true); results.add("busy on") }
+                step == "busy_off" -> { prefs?.setBusyModeEnabled(false); results.add("busy off") }
+                step == "auto_reply_on" -> { prefs?.setAutoReplyEnabled(true); results.add("auto-reply on") }
+                step == "auto_reply_off" -> { prefs?.setAutoReplyEnabled(false); results.add("auto-reply off") }
                 step == "media_pause" -> { directTools.mediaControl("pause"); results.add("paused media") }
                 step == "media_play" -> { directTools.mediaControl("play"); results.add("playing media") }
                 step == "flash_on" -> { directTools.setFlashlight(true); results.add("flash on") }
                 step == "flash_off" -> { directTools.setFlashlight(false); results.add("flash off") }
                 step == "dnd_on" -> { setDnd(true); results.add("dnd on") }
                 step == "dnd_off" -> { setDnd(false); results.add("dnd off") }
+                step == "silent" -> { setRingerMode("silent"); results.add("silent") }
+                step == "vibrate" -> { setRingerMode("vibrate"); results.add("vibrate") }
+                step == "ring" -> { setRingerMode("normal"); results.add("ring") }
                 step == "mute" -> { directTools.setVolume(0, null); results.add("muted") }
                 step == "unmute" -> { directTools.setVolume(60, null); results.add("unmuted") }
+                step == "wifi" -> { openSystemPanel("wifi"); results.add("wifi panel") }
+                step == "bt" -> { openSystemPanel("bluetooth"); results.add("bluetooth") }
+                step == "lock" -> {
+                    JarvisAccessibilityService.instance?.performScreenAction("lock_screen")
+                    results.add("lock screen")
+                }
                 step.startsWith("vol_") -> {
                     val v = step.removePrefix("vol_").toIntOrNull()
                     if (v != null) { directTools.setVolume(v, null); results.add("vol $v%") }

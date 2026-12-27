@@ -284,6 +284,11 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
     }
     val contactsOk = remember(refreshTick) { isGranted(context, Manifest.permission.READ_CONTACTS) }
     val callOk = remember(refreshTick) { isGranted(context, Manifest.permission.CALL_PHONE) }
+    val answerCallOk = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            isGranted(context, Manifest.permission.ANSWER_PHONE_CALLS)
+        } else false
+    }
     val smsOk = remember(refreshTick) { isGranted(context, Manifest.permission.SEND_SMS) }
     val calendarOk = remember(refreshTick) {
         isGranted(context, Manifest.permission.READ_CALENDAR) &&
@@ -353,6 +358,13 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
             if (!callOk) singlePermLauncher.launch(Manifest.permission.CALL_PHONE) else openAppDetails(context)
         }
         Spacer(modifier = Modifier.height(10.dp))
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PermRow(if (copy.isBn) "কল অটো-অ্যান্সার (Busy Mode)" else "auto-answer calls", answerCallOk, copy) {
+                if (!answerCallOk) singlePermLauncher.launch(Manifest.permission.ANSWER_PHONE_CALLS) else openAppDetails(context)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         PermRow(if (copy.isBn) "SMS পাঠানো" else "send sms", smsOk, copy) {
             if (!smsOk) singlePermLauncher.launch(Manifest.permission.SEND_SMS) else openAppDetails(context)

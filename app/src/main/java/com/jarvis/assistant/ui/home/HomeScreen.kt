@@ -1,5 +1,7 @@
 package com.jarvis.assistant.ui.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -30,7 +32,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -50,6 +67,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -72,9 +90,12 @@ fun HomeScreen(
     audioLevel: Float,
     hasApiKey: Boolean,
     wakeWordEnabled: Boolean,
+    busyMode: Boolean,
+    autoReplyEnabled: Boolean,
     accessibilityOn: Boolean,
     notificationsOn: Boolean,
     batteryIgnored: Boolean,
+    automationCount: Int,
     routinesCount: Int,
     notesCount: Int,
     alertsCount: Int,
@@ -83,9 +104,16 @@ fun HomeScreen(
     transientError: String?,
     onOrbClick: () -> Unit,
     onStopTask: () -> Unit,
+    onToggleBusyMode: () -> Unit,
+    onToggleAutoReply: () -> Unit,
     onToggleLanguage: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenApiKey: () -> Unit,
+    onOpenPhoneControl: () -> Unit,
+    onOpenNotifAccess: () -> Unit,
+    onOpenAutomation: () -> Unit,
     onOpenRoutines: () -> Unit,
+    onOpenCalendar: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -103,11 +131,13 @@ fun HomeScreen(
 
     val effectiveState = if (debugVisible) debugState else orbState
     val effectiveAudio = if (debugVisible) debugAudio else audioLevel
+    val isLive = orbState != OrbState.STANDBY
 
     val stateLabel = when {
         !transientError.isNullOrBlank() -> transientError
         !taskStatus.isNullOrBlank() -> taskStatus
         !hasApiKey -> copy.missingKeyStatus
+        busyMode && effectiveState == OrbState.STANDBY -> if (copy.isBn) "ব্যস্ত মোড চালু" else "busy mode active"
         else -> when (effectiveState) {
             OrbState.STANDBY -> copy.standby
             OrbState.LISTENING -> copy.listening
@@ -116,7 +146,16 @@ fun HomeScreen(
         }
     }
 
-    val isLive = orbState != OrbState.STANDBY
+    val auraTarget = when {
+        !transientError.isNullOrBlank() -> palette.warningAccent.copy(alpha = 0.22f)
+        effectiveState == OrbState.LISTENING -> palette.activeAccent.copy(alpha = 0.24f)
+        effectiveState == OrbState.SPEAKING -> palette.foreground.copy(alpha = 0.16f)
+        effectiveState == OrbState.THINKING -> palette.foreground.copy(alpha = 0.12f)
+        busyMode -> palette.warningAccent.copy(alpha = 0.14f)
+        autoReplyEnabled -> palette.activeAccent.copy(alpha = 0.11f)
+        else -> palette.foreground.copy(alpha = 0.05f)
+    }
+    val auraColor by animateColorAsState(auraTarget, tween(380), label = "orb_aura")
 
     Box(
         modifier = Modifier
@@ -137,11 +176,9 @@ fun HomeScreen(
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Top bar: Wordmark + Wake badge + Language toggle + Settings
+            // Header bar
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 600.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -167,9 +204,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (wakeWordEnabled) palette.activeAccent else palette.secondary
-                                )
+                                .background(if (wakeWordEnabled) palette.activeAccent else palette.secondary)
                         )
                         Text(
                             text = if (wakeWordEnabled) copy.wakeOn else copy.wakeOff,
@@ -196,9 +231,7 @@ fun HomeScreen(
                             color = palette.foreground
                         )
                     }
-
                     Spacer(modifier = Modifier.width(6.dp))
-
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -207,22 +240,18 @@ fun HomeScreen(
                             .testTag("settings_link"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = copy.settings,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.foreground
-                        )
+                        Text(copy.settings, style = MaterialTheme.typography.labelMedium, color = palette.foreground)
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Hero 3D Orb Stage framed by subtle precision orbital ring & tick marks
+            // 3D Orb Stage with ambient state-reactive halo & precision ticks
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.72f)
-                    .widthIn(max = 280.dp)
+                    .fillMaxWidth(0.68f)
+                    .widthIn(max = 264.dp)
                     .aspectRatio(1f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -233,30 +262,35 @@ fun HomeScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val ringColor = palette.divider
-                val tickColor = if (isLive) palette.activeAccent.copy(alpha = 0.6f) else palette.secondary.copy(alpha = 0.35f)
+                val tickColor = when {
+                    isLive -> palette.activeAccent.copy(alpha = 0.72f)
+                    busyMode -> palette.warningAccent.copy(alpha = 0.65f)
+                    else -> palette.secondary.copy(alpha = 0.35f)
+                }
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val c = Offset(size.width / 2f, size.height / 2f)
-                    val outerR = size.minDimension * 0.48f
-                    val innerR = size.minDimension * 0.43f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(auraColor, Color.Transparent),
+                            center = c,
+                            radius = size.minDimension * 0.50f
+                        ),
+                        radius = size.minDimension * 0.50f,
+                        center = c
+                    )
+                    val outerR = size.minDimension * 0.47f
+                    val innerR = size.minDimension * 0.42f
                     drawCircle(color = ringColor, radius = outerR, center = c, style = Stroke(width = 1.2f))
-                    drawCircle(color = ringColor.copy(alpha = 0.55f), radius = innerR, center = c, style = Stroke(width = 1f))
+                    drawCircle(color = ringColor.copy(alpha = 0.5f), radius = innerR, center = c, style = Stroke(width = 1f))
                     val ticks = 36
                     for (i in 0 until ticks) {
-                        val angle = (2.0 * PI * i / ticks)
-                        val len = if (i % 9 == 0) 12f else 5f
-                        val p1 = Offset(
-                            c.x + (outerR - len) * cos(angle).toFloat(),
-                            c.y + (outerR - len) * sin(angle).toFloat()
-                        )
-                        val p2 = Offset(
-                            c.x + outerR * cos(angle).toFloat(),
-                            c.y + outerR * sin(angle).toFloat()
-                        )
+                        val angle = 2.0 * PI * i / ticks
+                        val len = if (i % 9 == 0) 13f else 5f
                         drawLine(
                             color = if (i % 9 == 0) tickColor else ringColor,
-                            start = p1,
-                            end = p2,
-                            strokeWidth = if (i % 9 == 0) 2f else 1f
+                            start = Offset(c.x + (outerR - len) * cos(angle).toFloat(), c.y + (outerR - len) * sin(angle).toFloat()),
+                            end = Offset(c.x + outerR * cos(angle).toFloat(), c.y + outerR * sin(angle).toFloat()),
+                            strokeWidth = if (i % 9 == 0) 2.2f else 1f
                         )
                     }
                 }
@@ -266,26 +300,30 @@ fun HomeScreen(
                     audioLevel = effectiveAudio,
                     pulseEnabled = if (debugVisible) debugPulse else true,
                     contentDescriptionText = stringResource(R.string.cd_jarvis_orb),
-                    modifier = Modifier.fillMaxSize(0.86f)
+                    modifier = Modifier.fillMaxSize(0.84f)
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = stateLabel,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (!transientError.isNullOrBlank()) palette.warningAccent else palette.foreground,
+                color = when {
+                    !transientError.isNullOrBlank() -> palette.warningAccent
+                    busyMode && effectiveState == OrbState.STANDBY -> palette.warningAccent
+                    else -> palette.foreground
+                },
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = { if (!hasApiKey) onOpenSettings() },
+                        onClick = { if (!hasApiKey) onOpenApiKey() },
                         onLongClick = { debugVisible = !debugVisible }
                     )
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
                     .testTag("status_line")
             )
 
@@ -296,13 +334,11 @@ fun HomeScreen(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Primary Talk / Stop pill button row
+            // Primary Talk / Stop button
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -316,10 +352,17 @@ fun HomeScreen(
                         .clickable(onClick = onOrbClick)
                         .testTag("primary_talk_button")
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 36.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 30.dp)
                     ) {
+                        Icon(
+                            imageVector = if (isLive) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = if (isLive) palette.foreground else palette.background,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
                             text = if (isLive) copy.stop else copy.talk,
                             style = MaterialTheme.typography.titleMedium,
@@ -329,7 +372,7 @@ fun HomeScreen(
                 }
 
                 if (!taskStatus.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = palette.card,
@@ -340,23 +383,43 @@ fun HomeScreen(
                             .clickable(onClick = onStopTask)
                             .testTag("stop_task_button")
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 20.dp)
-                        ) {
-                            Text(
-                                text = copy.stopTask,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.warningAccent
-                            )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 18.dp)) {
+                            Text(copy.stopTask, style = MaterialTheme.typography.labelMedium, color = palette.warningAccent)
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // System Readiness Status Strip
+            // Quick Mode Toggle Pills (One-tap Busy Mode & Auto-Reply)
+            Row(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ModePill(
+                    icon = Icons.Rounded.CallEnd,
+                    label = copy.busyModeLabel,
+                    active = busyMode,
+                    activeColor = palette.warningAccent,
+                    onClick = onToggleBusyMode,
+                    tag = "home_busy_pill",
+                    modifier = Modifier.weight(1f)
+                )
+                ModePill(
+                    icon = Icons.AutoMirrored.Rounded.Reply,
+                    label = copy.autoReplyLabel,
+                    active = autoReplyEnabled,
+                    activeColor = palette.activeAccent,
+                    onClick = onToggleAutoReply,
+                    tag = "home_autoreply_pill",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Readiness Tiles (direct jump to each sub-screen)
             SectionLabel(copy.readinessTitle, Modifier.fillMaxWidth().widthIn(max = 600.dp))
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -364,109 +427,53 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ReadinessTile(
-                    label = copy.statusApiKey,
-                    ok = hasApiKey,
-                    okText = copy.ready,
-                    setupText = copy.setup,
-                    onClick = onOpenSettings,
-                    modifier = Modifier.weight(1f)
-                )
-                ReadinessTile(
-                    label = copy.statusPhoneControl,
-                    ok = accessibilityOn,
-                    okText = copy.ready,
-                    setupText = copy.setup,
-                    onClick = onOpenSettings,
-                    modifier = Modifier.weight(1f)
-                )
+                ReadinessTile(Icons.Rounded.Key, copy.statusApiKey, hasApiKey, copy.ready, copy.setup, onOpenApiKey, Modifier.weight(1f))
+                ReadinessTile(Icons.Rounded.AccessibilityNew, copy.statusPhoneControl, accessibilityOn, copy.ready, copy.setup, onOpenPhoneControl, Modifier.weight(1f))
             }
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ReadinessTile(
-                    label = copy.statusNotifications,
-                    ok = notificationsOn,
-                    okText = copy.ready,
-                    setupText = copy.setup,
-                    onClick = onOpenSettings,
-                    modifier = Modifier.weight(1f)
-                )
-                ReadinessTile(
-                    label = copy.statusBattery,
-                    ok = batteryIgnored,
-                    okText = copy.ready,
-                    setupText = copy.setup,
-                    onClick = onRequestBattery,
-                    modifier = Modifier.weight(1f)
-                )
+                ReadinessTile(Icons.Rounded.NotificationsActive, copy.statusNotifications, notificationsOn, copy.ready, copy.setup, onOpenNotifAccess, Modifier.weight(1f))
+                ReadinessTile(Icons.Rounded.BatteryChargingFull, copy.statusBattery, batteryIgnored, copy.ready, copy.setup, onRequestBattery, Modifier.weight(1f))
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            // Workspace 2x2 Action Cards
+            // 2x3 Pro Workspace Grid (equal heights per row)
             SectionLabel(copy.quickActionsTitle, Modifier.fillMaxWidth().widthIn(max = 600.dp))
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 600.dp)
-                    .height(IntrinsicSize.Max),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp).height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                WorkspaceCard(
-                    title = copy.cardRoutines,
-                    subtitle = copy.cardRoutinesSub,
-                    count = routinesCount,
-                    onClick = onOpenRoutines,
-                    tag = "card_routines",
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
-                WorkspaceCard(
-                    title = copy.cardNotes,
-                    subtitle = copy.cardNotesSub,
-                    count = notesCount,
-                    onClick = onOpenNotes,
-                    tag = "card_notes",
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
+                WorkspaceCard(Icons.Rounded.AutoMode, copy.cardAutomation, copy.cardAutomationSub, automationCount, (busyMode || autoReplyEnabled), onOpenAutomation, "card_automation", Modifier.weight(1f).fillMaxHeight())
+                WorkspaceCard(Icons.Rounded.Bolt, copy.cardRoutines, copy.cardRoutinesSub, routinesCount, false, onOpenRoutines, "card_routines", Modifier.weight(1f).fillMaxHeight())
             }
             Spacer(modifier = Modifier.height(10.dp))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 600.dp)
-                    .height(IntrinsicSize.Max),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp).height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                WorkspaceCard(
-                    title = copy.cardAlerts,
-                    subtitle = copy.cardAlertsSub,
-                    count = alertsCount,
-                    onClick = onOpenAlerts,
-                    tag = "card_alerts",
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
-                WorkspaceCard(
-                    title = copy.cardHistory,
-                    subtitle = copy.cardHistorySub,
-                    count = historyCount,
-                    onClick = onOpenHistory,
-                    tag = "card_history",
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
+                WorkspaceCard(Icons.Rounded.CalendarMonth, copy.cardCalendar, copy.cardCalendarSub, null, false, onOpenCalendar, "card_calendar", Modifier.weight(1f).fillMaxHeight())
+                WorkspaceCard(Icons.Rounded.StickyNote2, copy.cardNotes, copy.cardNotesSub, notesCount, false, onOpenNotes, "card_notes", Modifier.weight(1f).fillMaxHeight())
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp).height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                WorkspaceCard(Icons.Rounded.NotificationsActive, copy.cardAlerts, copy.cardAlertsSub, alertsCount, alertsCount > 0, onOpenAlerts, "card_alerts", Modifier.weight(1f).fillMaxHeight())
+                WorkspaceCard(Icons.Rounded.History, copy.cardHistory, copy.cardHistorySub, historyCount, false, onOpenHistory, "card_history", Modifier.weight(1f).fillMaxHeight())
             }
 
-            // Hidden debug panel toggled by long-pressing the status line
             if (debugVisible) {
                 Spacer(modifier = Modifier.height(20.dp))
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
+                        .fillMaxWidth().widthIn(max = 600.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.card)
                         .border(1.dp, palette.divider, RoundedCornerShape(16.dp))
@@ -516,7 +523,6 @@ fun HomeScreen(
             Spacer(modifier = Modifier.navigationBarsPadding())
         }
 
-        // One-time battery optimization overlay
         if (showBatteryPrompt) {
             Box(
                 modifier = Modifier
@@ -535,17 +541,9 @@ fun HomeScreen(
                         .border(1.dp, palette.divider, RoundedCornerShape(20.dp))
                         .padding(24.dp)
                 ) {
-                    Text(
-                        text = copy.batteryTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = palette.foreground
-                    )
+                    Text(copy.batteryTitle, style = MaterialTheme.typography.titleLarge, color = palette.foreground)
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = copy.batteryBody,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.secondary
-                    )
+                    Text(copy.batteryBody, style = MaterialTheme.typography.bodyLarge, color = palette.secondary)
                     Spacer(modifier = Modifier.height(22.dp))
                     HorizontalDivider(thickness = 1.dp, color = palette.divider)
                     Spacer(modifier = Modifier.height(12.dp))
@@ -578,6 +576,35 @@ fun HomeScreen(
 }
 
 @Composable
+private fun ModePill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalJarvisPalette.current
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (active) activeColor.copy(alpha = 0.14f) else palette.card)
+            .border(1.dp, if (active) activeColor else palette.divider, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .testTag(tag),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = if (active) activeColor else palette.secondary, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) activeColor else palette.foreground)
+    }
+}
+
+@Composable
 private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
@@ -589,6 +616,7 @@ private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ReadinessTile(
+    icon: ImageVector,
     label: String,
     ok: Boolean,
     okText: String,
@@ -603,19 +631,15 @@ private fun ReadinessTile(
             .background(palette.card)
             .border(1.dp, palette.divider, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.foreground
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.weight(1f)) {
+            Icon(icon, contentDescription = null, tint = if (ok) palette.foreground else palette.warningAccent, modifier = Modifier.size(15.dp))
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(
                 modifier = Modifier
                     .size(6.dp)
@@ -633,9 +657,11 @@ private fun ReadinessTile(
 
 @Composable
 private fun WorkspaceCard(
+    icon: ImageVector,
     title: String,
     subtitle: String,
-    count: Int,
+    count: Int?,
+    highlighted: Boolean,
     onClick: () -> Unit,
     tag: String,
     modifier: Modifier = Modifier
@@ -645,9 +671,9 @@ private fun WorkspaceCard(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
             .background(palette.card)
-            .border(1.dp, palette.divider, RoundedCornerShape(18.dp))
+            .border(1.dp, if (highlighted) palette.activeAccent.copy(alpha = 0.5f) else palette.divider, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(16.dp)
+            .padding(14.dp)
             .testTag(tag)
     ) {
         Row(
@@ -655,22 +681,23 @@ private fun WorkspaceCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.foreground
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) palette.activeAccent else palette.foreground,
+                modifier = Modifier.size(20.dp)
             )
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondary
-            )
+            if (count != null) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondary
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.secondary
-        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, color = palette.foreground)
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
     }
 }

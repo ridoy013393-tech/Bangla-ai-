@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.jarvis.assistant.automation.AutoReplyEngine
 import com.jarvis.assistant.tools.BlockedApps
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +57,45 @@ class JarvisPreferences(context: Context) {
         (uiPrefs.getStringSet(KEY_CUSTOM_BLOCKED, emptySet()) ?: emptySet()).toSet()
     )
     val customBlockedPackages: StateFlow<Set<String>> = _customBlockedPackages.asStateFlow()
+
+    private val _busyModeEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_BUSY_MODE, false))
+    val busyModeEnabled: StateFlow<Boolean> = _busyModeEnabled.asStateFlow()
+
+    private val _autoReplyEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_AUTO_REPLY, false))
+    val autoReplyEnabled: StateFlow<Boolean> = _autoReplyEnabled.asStateFlow()
+
+    private val _autoReplyAiMode = MutableStateFlow(uiPrefs.getBoolean(KEY_AUTO_REPLY_AI, true))
+    val autoReplyAiMode: StateFlow<Boolean> = _autoReplyAiMode.asStateFlow()
+
+    private val _skipGroupChats = MutableStateFlow(uiPrefs.getBoolean(KEY_SKIP_GROUPS, true))
+    val skipGroupChats: StateFlow<Boolean> = _skipGroupChats.asStateFlow()
+
+    private val _autoReplyApps = MutableStateFlow(
+        (uiPrefs.getStringSet(KEY_AUTO_REPLY_APPS, AutoReplyEngine.DEFAULT_APP_PACKAGES)
+            ?: AutoReplyEngine.DEFAULT_APP_PACKAGES).toSet()
+    )
+    val autoReplyApps: StateFlow<Set<String>> = _autoReplyApps.asStateFlow()
+
+    private val _autoReplyTemplate = MutableStateFlow(
+        uiPrefs.getString(KEY_AUTO_REPLY_TEMPLATE, DEFAULT_REPLY_TEMPLATE) ?: DEFAULT_REPLY_TEMPLATE
+    )
+    val autoReplyTemplate: StateFlow<String> = _autoReplyTemplate.asStateFlow()
+
+    private val _busyCallAction = MutableStateFlow(
+        uiPrefs.getString(KEY_BUSY_CALL_ACTION, AutoReplyEngine.CALL_ACTION_DECLINE_REPLY)
+            ?: AutoReplyEngine.CALL_ACTION_DECLINE_REPLY
+    )
+    val busyCallAction: StateFlow<String> = _busyCallAction.asStateFlow()
+
+    private val _busyCallMessage = MutableStateFlow(
+        uiPrefs.getString(KEY_BUSY_CALL_MESSAGE, DEFAULT_BUSY_CALL_MESSAGE) ?: DEFAULT_BUSY_CALL_MESSAGE
+    )
+    val busyCallMessage: StateFlow<String> = _busyCallMessage.asStateFlow()
+
+    private val _excludedContacts = MutableStateFlow(
+        uiPrefs.getString(KEY_EXCLUDED_CONTACTS, "") ?: ""
+    )
+    val excludedContacts: StateFlow<String> = _excludedContacts.asStateFlow()
 
     init {
         BlockedApps.setCustomBlockedPackages(_customBlockedPackages.value)
@@ -128,6 +168,56 @@ class JarvisPreferences(context: Context) {
         BlockedApps.setCustomBlockedPackages(_customBlockedPackages.value)
     }
 
+    fun setBusyModeEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_BUSY_MODE, enabled) }
+        _busyModeEnabled.value = enabled
+    }
+
+    fun setAutoReplyEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_AUTO_REPLY, enabled) }
+        _autoReplyEnabled.value = enabled
+    }
+
+    fun setAutoReplyAiMode(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_AUTO_REPLY_AI, enabled) }
+        _autoReplyAiMode.value = enabled
+    }
+
+    fun setSkipGroupChats(skip: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_SKIP_GROUPS, skip) }
+        _skipGroupChats.value = skip
+    }
+
+    fun toggleAutoReplyApp(pkg: String) {
+        val next = _autoReplyApps.value.toMutableSet()
+        if (!next.add(pkg)) next.remove(pkg)
+        uiPrefs.edit { putStringSet(KEY_AUTO_REPLY_APPS, next) }
+        _autoReplyApps.value = next.toSet()
+    }
+
+    fun setAutoReplyTemplate(text: String) {
+        val cleaned = text.trim().take(240)
+        uiPrefs.edit { putString(KEY_AUTO_REPLY_TEMPLATE, cleaned) }
+        _autoReplyTemplate.value = cleaned
+    }
+
+    fun setBusyCallAction(action: String) {
+        uiPrefs.edit { putString(KEY_BUSY_CALL_ACTION, action) }
+        _busyCallAction.value = action
+    }
+
+    fun setBusyCallMessage(text: String) {
+        val cleaned = text.trim().take(240)
+        uiPrefs.edit { putString(KEY_BUSY_CALL_MESSAGE, cleaned) }
+        _busyCallMessage.value = cleaned
+    }
+
+    fun setExcludedContacts(raw: String) {
+        val cleaned = raw.trim().take(300)
+        uiPrefs.edit { putString(KEY_EXCLUDED_CONTACTS, cleaned) }
+        _excludedContacts.value = cleaned
+    }
+
     fun wasBatteryPromptShown(): Boolean = uiPrefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)
 
     fun markBatteryPromptShown() {
@@ -183,5 +273,17 @@ class JarvisPreferences(context: Context) {
         private const val KEY_UI_LANGUAGE = "ui_language"
         private const val KEY_CUSTOM_BLOCKED = "custom_blocked_packages"
         private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
+        private const val KEY_BUSY_MODE = "busy_mode_enabled"
+        private const val KEY_AUTO_REPLY = "auto_reply_enabled"
+        private const val KEY_AUTO_REPLY_AI = "auto_reply_ai_mode"
+        private const val KEY_SKIP_GROUPS = "auto_reply_skip_groups"
+        private const val KEY_AUTO_REPLY_APPS = "auto_reply_apps"
+        private const val KEY_AUTO_REPLY_TEMPLATE = "auto_reply_template"
+        private const val KEY_BUSY_CALL_ACTION = "busy_call_action"
+        private const val KEY_BUSY_CALL_MESSAGE = "busy_call_message"
+        private const val KEY_EXCLUDED_CONTACTS = "auto_reply_excluded"
+
+        const val DEFAULT_REPLY_TEMPLATE = "এখন একটু ব্যস্ত আছি, ফ্রি হয়ে রিপ্লাই দিচ্ছি।"
+        const val DEFAULT_BUSY_CALL_MESSAGE = "আমি এখন ব্যস্ত আছি, একটু পরে কল দিচ্ছি।"
     }
 }

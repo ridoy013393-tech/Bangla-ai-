@@ -40,7 +40,7 @@ class JarvisController(context: Context) {
     val voicePreview = VoicePreviewPlayer()
 
     private val directTools = DirectTools(appContext)
-    private val extraTools = ExtraDeviceTools(appContext, localStore, directTools)
+    private val extraTools = ExtraDeviceTools(appContext, localStore, directTools, prefs)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val micMutex = Mutex()
@@ -151,12 +151,37 @@ class JarvisController(context: Context) {
     fun runRoutineNow(routine: JarvisRoutine) {
         scope.launch {
             val summary = extraTools.executeRoutineSteps(routine.steps)
-            val entry = ToolLogEntry(System.currentTimeMillis(), "routine:${routine.name}", true)
-            _actionLogs.value = (listOf(entry) + _actionLogs.value).take(50)
+            recordExternalAction("routine:${routine.name}", true)
             showTransientError(
                 if (summary.isEmpty()) routine.name else "${routine.name}: ${summary.joinToString(", ")}"
             )
         }
+    }
+
+    fun recordExternalAction(tool: String, ok: Boolean) {
+        val entry = ToolLogEntry(System.currentTimeMillis(), tool, ok)
+        _actionLogs.value = (listOf(entry) + _actionLogs.value).take(50)
+    }
+
+    fun setBusyMode(enabled: Boolean) {
+        prefs.setBusyModeEnabled(enabled)
+        recordExternalAction(if (enabled) "busy_mode:on" else "busy_mode:off", true)
+    }
+
+    fun setAutoReply(enabled: Boolean) {
+        prefs.setAutoReplyEnabled(enabled)
+        recordExternalAction(if (enabled) "auto_reply:on" else "auto_reply:off", true)
+    }
+
+    fun loadUpcomingCalendarEvents(): List<com.jarvis.assistant.tools.CalendarEventItem> {
+        return extraTools.readCalendarEventItems(limit = 25, daysAhead = 7)
+    }
+
+    fun addQuickCalendarEvent(title: String, startMillis: Long): Boolean {
+        val result = extraTools.createCalendarEvent(title, startMillis, durationMinutes = 60, notes = "Added from Jarvis")
+        val ok = result.get("ok")?.asBoolean == true
+        recordExternalAction("calendar:add", ok)
+        return ok
     }
 
     fun syncWakeWordService() {

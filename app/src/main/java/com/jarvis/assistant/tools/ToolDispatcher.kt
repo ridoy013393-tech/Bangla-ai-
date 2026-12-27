@@ -3,6 +3,7 @@ package com.jarvis.assistant.tools
 import android.content.Context
 import com.google.gson.JsonObject
 import com.jarvis.assistant.data.JarvisLocalStore
+import com.jarvis.assistant.data.JarvisPreferences
 import com.jarvis.assistant.data.JarvisVoices
 import com.jarvis.assistant.service.JarvisAccessibilityService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,10 +25,11 @@ class ToolDispatcher(
     localStore: JarvisLocalStore,
     private val onTaskStatus: (String?) -> Unit,
     private val onVoiceChangeRequested: (String) -> Unit,
-    private val onScreenshotCaptured: (ByteArray) -> Unit = {}
+    private val onScreenshotCaptured: (ByteArray) -> Unit = {},
+    prefs: JarvisPreferences? = null
 ) {
     private val directTools = DirectTools(context)
-    val extraTools = ExtraDeviceTools(context, localStore, directTools)
+    val extraTools = ExtraDeviceTools(context, localStore, directTools, prefs)
 
     private val cancelFlag = AtomicBoolean(false)
     private val recentLog = ArrayDeque<ToolLogEntry>()
@@ -152,6 +154,21 @@ class ToolDispatcher(
             )
             "read_clipboard" -> extraTools.readClipboard()
             "copy_to_clipboard" -> extraTools.copyToClipboard(args.optString("text"))
+            "keyboard_action" -> handleKeyboardAction(args.optString("action"))
+            "screen_action" -> handleScreenAction(args.optString("action"))
+            "set_busy_mode" -> extraTools.setBusyMode(
+                on = args.optBoolean("on", true),
+                customMessage = args.optString("message").ifBlank { null }
+            )
+            "set_auto_reply" -> extraTools.setAutoReply(
+                on = args.optBoolean("on", true),
+                template = args.optString("template").ifBlank { null }
+            )
+            "list_routines" -> extraTools.listRoutines()
+            "create_routine" -> extraTools.createRoutine(
+                name = args.optString("name"),
+                rawSteps = args.optString("steps")
+            )
             "run_routine" -> extraTools.runRoutine(args.optString("name"))
             "set_voice" -> handleSetVoice(args.optString("name"))
             "task_done" -> {
@@ -281,6 +298,22 @@ class ToolDispatcher(
         if (!ok) return DirectTools.err("key_failed", "Could not press key.")
         val settled = awaitSettle(svc, beforeSig)
         return snapshotJson(svc, settled.first, settled.second)
+    }
+
+    private fun handleKeyboardAction(action: String): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val ok = svc.performKeyboardAction(action)
+        return if (ok) DirectTools.ok("Keyboard action '$action' done.")
+        else DirectTools.err("keyboard_failed", "Could not run keyboard action '$action'.")
+    }
+
+    private fun handleScreenAction(action: String): JsonObject {
+        val svc = JarvisAccessibilityService.instance
+            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+        val ok = svc.performScreenAction(action)
+        return if (ok) DirectTools.ok("Screen action '$action' done.")
+        else DirectTools.err("screen_action_failed", "Could not run screen action '$action'.")
     }
 
     private fun handleWait(args: JsonObject): JsonObject {

@@ -53,7 +53,7 @@ import com.jarvis.assistant.service.JarvisAccessibilityService
 import com.jarvis.assistant.service.JarvisNotificationListenerService
 import com.jarvis.assistant.ui.theme.LocalJarvisPalette
 
-private enum class SettingsRoute {
+enum class SettingsRoute {
     MAIN, API_KEY, VOICE, LANGUAGE, ACCESSIBILITY, NOTIFICATIONS, PERMISSIONS, BLOCKLIST
 }
 
@@ -61,6 +61,8 @@ private enum class SettingsRoute {
 fun SettingsScreen(
     copy: JarvisCopy,
     maskedApiKey: String,
+    savedApiKey: String = "",
+    initialRoute: SettingsRoute = SettingsRoute.MAIN,
     voiceName: String,
     uiLanguage: String,
     replyLanguage: String,
@@ -83,7 +85,7 @@ fun SettingsScreen(
     onToggleBlockedPackage: (String) -> Unit,
     onClose: () -> Unit
 ) {
-    var route by remember { mutableStateOf(SettingsRoute.MAIN) }
+    var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -109,6 +111,7 @@ fun SettingsScreen(
         when (current) {
             SettingsRoute.API_KEY -> ApiKeyView(
                 initialMasked = maskedApiKey,
+                savedApiKey = savedApiKey,
                 voiceName = voiceName,
                 onSave = onSaveApiKey,
                 onClear = onClearApiKey,

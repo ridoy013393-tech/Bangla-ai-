@@ -37,15 +37,18 @@ import com.jarvis.assistant.service.JarvisAccessibilityService
 import com.jarvis.assistant.service.JarvisNotificationListenerService
 import com.jarvis.assistant.service.JarvisTileService
 import com.jarvis.assistant.ui.home.HomeScreen
+import com.jarvis.assistant.ui.settings.SettingsRoute
 import com.jarvis.assistant.ui.settings.SettingsScreen
 import com.jarvis.assistant.ui.theme.JarvisTheme
 import com.jarvis.assistant.ui.workspace.AlertsScreen
+import com.jarvis.assistant.ui.workspace.AutomationScreen
+import com.jarvis.assistant.ui.workspace.CalendarScreen
 import com.jarvis.assistant.ui.workspace.HistoryScreen
 import com.jarvis.assistant.ui.workspace.NotesScreen
 import com.jarvis.assistant.ui.workspace.RoutinesScreen
 
 private enum class AppScreen {
-    HOME, SETTINGS, ROUTINES, NOTES, ALERTS, HISTORY
+    HOME, SETTINGS, AUTOMATION, ROUTINES, CALENDAR, NOTES, ALERTS, HISTORY
 }
 
 class MainActivity : ComponentActivity() {
@@ -82,10 +85,21 @@ class MainActivity : ComponentActivity() {
             val wakeWordEnabled by controller.prefs.wakeWordEnabled.collectAsStateWithLifecycle()
             val bootAutoStart by controller.prefs.bootAutoStart.collectAsStateWithLifecycle()
             val customBlocked by controller.prefs.customBlockedPackages.collectAsStateWithLifecycle()
+            val busyMode by controller.prefs.busyModeEnabled.collectAsStateWithLifecycle()
+            val busyCallAction by controller.prefs.busyCallAction.collectAsStateWithLifecycle()
+            val busyCallMessage by controller.prefs.busyCallMessage.collectAsStateWithLifecycle()
+            val autoReplyEnabled by controller.prefs.autoReplyEnabled.collectAsStateWithLifecycle()
+            val autoReplyAiMode by controller.prefs.autoReplyAiMode.collectAsStateWithLifecycle()
+            val skipGroupChats by controller.prefs.skipGroupChats.collectAsStateWithLifecycle()
+            val autoReplyApps by controller.prefs.autoReplyApps.collectAsStateWithLifecycle()
+            val autoReplyTemplate by controller.prefs.autoReplyTemplate.collectAsStateWithLifecycle()
+            val excludedContacts by controller.prefs.excludedContacts.collectAsStateWithLifecycle()
             val taskStatus by controller.taskStatus.collectAsStateWithLifecycle()
             val transientError by controller.transientError.collectAsStateWithLifecycle()
             val notes by controller.localStore.notes.collectAsStateWithLifecycle()
             val routines by controller.localStore.routines.collectAsStateWithLifecycle()
+            val smsTemplates by controller.localStore.smsTemplates.collectAsStateWithLifecycle()
+            val automationEvents by controller.localStore.automationEvents.collectAsStateWithLifecycle()
             val alerts by JarvisNotificationListenerService.notificationsFlow.collectAsStateWithLifecycle()
             val logs by controller.actionLogs.collectAsStateWithLifecycle()
 
@@ -93,6 +107,7 @@ class MainActivity : ComponentActivity() {
             val startFromExternal by pendingStartSession
 
             var screen by remember { mutableStateOf(AppScreen.HOME) }
+            var settingsStartRoute by remember { mutableStateOf(SettingsRoute.MAIN) }
             var showBatteryPrompt by remember { mutableStateOf(false) }
 
             val lifecycleOwner = LocalLifecycleOwner.current
@@ -163,6 +178,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            fun openSettingsAt(route: SettingsRoute) {
+                settingsStartRoute = route
+                screen = AppScreen.SETTINGS
+            }
+
             JarvisTheme(darkTheme = darkTheme) {
                 AnimatedContent(
                     targetState = screen,
@@ -173,6 +193,8 @@ class MainActivity : ComponentActivity() {
                         AppScreen.SETTINGS -> SettingsScreen(
                             copy = copy,
                             maskedApiKey = maskedApiKey,
+                            savedApiKey = controller.prefs.getApiKey(),
+                            initialRoute = settingsStartRoute,
                             voiceName = voiceName,
                             uiLanguage = uiLanguage,
                             replyLanguage = replyLanguage,
@@ -196,6 +218,36 @@ class MainActivity : ComponentActivity() {
                             onClose = { screen = AppScreen.HOME }
                         )
 
+                        AppScreen.AUTOMATION -> AutomationScreen(
+                            copy = copy,
+                            notificationsEnabled = notificationsOn,
+                            busyMode = busyMode,
+                            busyCallAction = busyCallAction,
+                            busyCallMessage = busyCallMessage,
+                            autoReplyEnabled = autoReplyEnabled,
+                            autoReplyAiMode = autoReplyAiMode,
+                            skipGroupChats = skipGroupChats,
+                            selectedApps = autoReplyApps,
+                            autoReplyTemplate = autoReplyTemplate,
+                            excludedContacts = excludedContacts,
+                            smsTemplates = smsTemplates,
+                            events = automationEvents,
+                            onToggleBusyMode = { controller.setBusyMode(it) },
+                            onSetBusyCallAction = { controller.prefs.setBusyCallAction(it) },
+                            onSaveBusyCallMessage = { controller.prefs.setBusyCallMessage(it) },
+                            onToggleAutoReply = { controller.setAutoReply(it) },
+                            onToggleAiMode = { controller.prefs.setAutoReplyAiMode(it) },
+                            onToggleSkipGroups = { controller.prefs.setSkipGroupChats(it) },
+                            onToggleApp = { controller.prefs.toggleAutoReplyApp(it) },
+                            onSaveReplyTemplate = { controller.prefs.setAutoReplyTemplate(it) },
+                            onSaveExcludedContacts = { controller.prefs.setExcludedContacts(it) },
+                            onAddSmsTemplate = { controller.localStore.addSmsTemplate(it) },
+                            onDeleteSmsTemplate = { controller.localStore.deleteSmsTemplate(it) },
+                            onClearEvents = { controller.localStore.clearAutomationEvents() },
+                            onOpenNotificationAccess = { openSettingsAt(SettingsRoute.NOTIFICATIONS) },
+                            onBack = { screen = AppScreen.HOME }
+                        )
+
                         AppScreen.ROUTINES -> RoutinesScreen(
                             copy = copy,
                             routines = routines,
@@ -205,6 +257,13 @@ class MainActivity : ComponentActivity() {
                             },
                             onAdd = { name, steps -> controller.localStore.addRoutine(name, steps) },
                             onDelete = { controller.localStore.deleteRoutine(it) },
+                            onBack = { screen = AppScreen.HOME }
+                        )
+
+                        AppScreen.CALENDAR -> CalendarScreen(
+                            copy = copy,
+                            onLoadEvents = { controller.loadUpcomingCalendarEvents() },
+                            onCreateEvent = { title, startMs -> controller.addQuickCalendarEvent(title, startMs) },
                             onBack = { screen = AppScreen.HOME }
                         )
 
@@ -219,6 +278,12 @@ class MainActivity : ComponentActivity() {
                         AppScreen.ALERTS -> AlertsScreen(
                             copy = copy,
                             alerts = alerts,
+                            quickTemplates = smsTemplates,
+                            onReply = { id, msg ->
+                                val ok = JarvisNotificationListenerService.instance?.sendReply(id, msg) == true
+                                controller.recordExternalAction("manual_reply", ok)
+                                ok
+                            },
                             onClear = { JarvisNotificationListenerService.clearAll() },
                             onBack = { screen = AppScreen.HOME }
                         )
@@ -235,9 +300,12 @@ class MainActivity : ComponentActivity() {
                             audioLevel = audioLevel,
                             hasApiKey = hasApiKey,
                             wakeWordEnabled = wakeWordEnabled,
+                            busyMode = busyMode,
+                            autoReplyEnabled = autoReplyEnabled,
                             accessibilityOn = accessibilityOn,
                             notificationsOn = notificationsOn,
                             batteryIgnored = batteryIgnored,
+                            automationCount = automationEvents.size,
                             routinesCount = routines.size,
                             notesCount = notes.size,
                             alertsCount = alerts.size,
@@ -252,12 +320,19 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onStopTask = { controller.stopCurrentTaskOnly() },
+                            onToggleBusyMode = { controller.setBusyMode(!busyMode) },
+                            onToggleAutoReply = { controller.setAutoReply(!autoReplyEnabled) },
                             onToggleLanguage = {
                                 val next = if (uiLanguage == "bn") "en" else "bn"
                                 controller.prefs.setUiLanguage(next)
                             },
-                            onOpenSettings = { screen = AppScreen.SETTINGS },
+                            onOpenSettings = { openSettingsAt(SettingsRoute.MAIN) },
+                            onOpenApiKey = { openSettingsAt(SettingsRoute.API_KEY) },
+                            onOpenPhoneControl = { openSettingsAt(SettingsRoute.ACCESSIBILITY) },
+                            onOpenNotifAccess = { openSettingsAt(SettingsRoute.NOTIFICATIONS) },
+                            onOpenAutomation = { screen = AppScreen.AUTOMATION },
                             onOpenRoutines = { screen = AppScreen.ROUTINES },
+                            onOpenCalendar = { screen = AppScreen.CALENDAR },
                             onOpenNotes = { screen = AppScreen.NOTES },
                             onOpenAlerts = { screen = AppScreen.ALERTS },
                             onOpenHistory = { screen = AppScreen.HISTORY },

@@ -68,7 +68,8 @@ class LiveVoiceSession(
         },
         onScreenshotCaptured = { jpeg ->
             client?.sendImageFrame(jpeg)
-        }
+        },
+        prefs = prefs
     )
 
     fun start(playChime: Boolean = true) {

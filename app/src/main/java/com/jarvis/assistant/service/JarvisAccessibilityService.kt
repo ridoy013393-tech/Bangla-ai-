@@ -225,24 +225,67 @@ class JarvisAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
-    fun performPressKey(key: String): Boolean {
-        return when (key.lowercase()) {
+    fun performPressKey(key: String): Boolean = performScreenAction(key)
+
+    fun performScreenAction(action: String): Boolean {
+        return when (action.trim().lowercase()) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-            "enter" -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    if (focused != null) {
-                        focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                    } else {
-                        false
-                    }
+            "quick_settings" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            "power_dialog" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+            "split_screen" -> performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+            "lock_screen" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            } else {
+                false
+            }
+            "enter" -> performKeyboardAction("enter")
+            else -> false
+        }
+    }
+
+    fun performKeyboardAction(action: String): Boolean {
+        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return when (action.trim().lowercase()) {
+            "enter", "submit", "search" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && focused != null) {
+                    focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 } else {
                     false
                 }
             }
+            "clear", "clear_text" -> {
+                if (focused == null) return false
+                val clearArgs = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                }
+                focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs)
+            }
+            "backspace" -> {
+                if (focused == null) return false
+                val current = focused.text?.toString().orEmpty()
+                if (current.isEmpty()) return false
+                val next = current.dropLast(1)
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next)
+                }
+                focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+            "select_all" -> {
+                if (focused == null) return false
+                val len = focused.text?.length ?: return false
+                val args = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                }
+                focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+            }
+            "copy" -> focused?.performAction(AccessibilityNodeInfo.ACTION_COPY) ?: false
+            "paste" -> focused?.performAction(AccessibilityNodeInfo.ACTION_PASTE) ?: false
+            "cut" -> focused?.performAction(AccessibilityNodeInfo.ACTION_CUT) ?: false
+            "hide_keyboard" -> performGlobalAction(GLOBAL_ACTION_BACK)
             else -> false
         }
     }

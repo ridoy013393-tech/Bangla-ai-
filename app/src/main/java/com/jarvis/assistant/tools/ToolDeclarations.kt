@@ -277,8 +277,58 @@ object ToolDeclarations {
             )
             add(
                 fn(
+                    "keyboard_action",
+                    "Control the active input field / keyboard.",
+                    props = mapOf("action" to prop("STRING", "enter, clear_text, backspace, select_all, copy, paste, cut, hide_keyboard")),
+                    required = listOf("action")
+                )
+            )
+            add(
+                fn(
+                    "screen_action",
+                    "Perform a global Android screen control action.",
+                    props = mapOf("action" to prop("STRING", "back, home, recents, notifications, quick_settings, power_dialog, split_screen, lock_screen")),
+                    required = listOf("action")
+                )
+            )
+            add(
+                fn(
+                    "set_busy_mode",
+                    "Turn Busy Mode on or off so Jarvis handles incoming calls with a busy message.",
+                    props = mapOf(
+                        "on" to prop("BOOLEAN", "True to enable busy mode, false to disable"),
+                        "message" to prop("STRING", "Optional custom busy message")
+                    ),
+                    required = listOf("on")
+                )
+            )
+            add(
+                fn(
+                    "set_auto_reply",
+                    "Turn automatic replies for WhatsApp/chat notifications on or off.",
+                    props = mapOf(
+                        "on" to prop("BOOLEAN", "True to enable auto-reply, false to disable"),
+                        "template" to prop("STRING", "Optional fallback reply template")
+                    ),
+                    required = listOf("on")
+                )
+            )
+            add(fn("list_routines", "List saved voice routines."))
+            add(
+                fn(
+                    "create_routine",
+                    "Create a new multi-step voice routine.",
+                    props = mapOf(
+                        "name" to prop("STRING", "Routine name"),
+                        "steps" to prop("STRING", "Comma-separated steps: busy_on, busy_off, auto_reply_on, auto_reply_off, dnd_on, dnd_off, silent, vibrate, ring, mute, unmute, vol_30, bright_50, flash_on, flash_off, media_pause, lock")
+                    ),
+                    required = listOf("name", "steps")
+                )
+            )
+            add(
+                fn(
                     "run_routine",
-                    "Run a saved multi-step routine by name (e.g. Sleep Mode, Morning Mode, Work Mode).",
+                    "Run a saved multi-step routine by name (e.g. Sleep Mode, Morning Mode, Work Mode, Busy Focus).",
                     props = mapOf("name" to prop("STRING", "Routine name")),
                     required = listOf("name")
                 )

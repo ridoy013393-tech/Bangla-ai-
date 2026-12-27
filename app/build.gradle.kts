@@ -109,8 +109,8 @@ dependencies {
 
   // Unused template dependencies commented out to keep APK lean
   // implementation(platform(libs.firebase.bom))
-  // implementation(libs.androidx.compose.material.icons.core)
-  // implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.androidx.compose.material.icons.core)
+  implementation(libs.androidx.compose.material.icons.extended)
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
   // implementation(libs.converter.moshi)
