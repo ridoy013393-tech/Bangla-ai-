@@ -27,9 +27,12 @@ class ToolDispatcher(
     private val onTaskStatus: (String?) -> Unit,
     private val onVoiceChangeRequested: (String) -> Unit,
     private val onScreenshotCaptured: (ByteArray) -> Unit = {},
+    private val onScreenVisionChanged: (Boolean) -> Unit = {},
     private val prefs: JarvisPreferences? = null,
-    private val proStore: JarvisProStore = JarvisProStore(context)
+    private val proStore: JarvisProStore = JarvisProStore(context),
+    private val tasksChatStore: com.jarvis.assistant.data.JarvisTasksAndChatStore = com.jarvis.assistant.data.JarvisTasksAndChatStore(context)
 ) {
+    private val appContext = context.applicationContext
     private val directTools = DirectTools(context)
     val extraTools = ExtraDeviceTools(context, localStore, directTools, prefs)
     private val systemProTools = SystemProTools(context, localStore, proStore)
@@ -98,7 +101,8 @@ class ToolDispatcher(
     private fun executeInternal(name: String, args: JsonObject): JsonObject {
         return when (name) {
             "inspect_screen" -> handleInspect()
-            "take_screenshot" -> handleScreenshot()
+            "take_screenshot" -> handleScreenshot(args.optBoolean("save_to_gallery", false))
+            "set_screen_vision" -> handleSetScreenVision(args.optBoolean("on", true))
             "tap" -> handleTap(args)
             "type_text" -> handleTypeText(args)
             "scroll" -> handleScroll(args)
@@ -137,6 +141,11 @@ class ToolDispatcher(
                 message = args.optString("message"),
                 userConfirmed = args.optBoolean("user_confirmed", false)
             )
+            "draft_whatsapp" -> handleDraftWhatsApp(
+                recipient = args.optString("recipient"),
+                message = args.optString("message"),
+                userConfirmed = args.optBoolean("user_confirmed", false)
+            )
             "read_notifications" -> extraTools.readNotifications(
                 limit = args.optInt("limit", 8),
                 appFilter = args.optString("app_filter").ifBlank { null }
@@ -159,6 +168,57 @@ class ToolDispatcher(
                 id = args.optString("id"),
                 userConfirmed = args.optBoolean("user_confirmed", false)
             )
+            "add_todo" -> {
+                val t = args.optString("text")
+                if (t.isBlank()) DirectTools.err("invalid_args", "Task text is empty.")
+                else {
+                    val saved = tasksChatStore.addTodo(t)
+                    DirectTools.ok("Added task '${saved.text}'.")
+                }
+            }
+            "list_todos" -> {
+                val arr = com.google.gson.JsonArray()
+                tasksChatStore.todos.value.forEach { t ->
+                    arr.add(JsonObject().apply {
+                        addProperty("id", t.id)
+                        addProperty("text", t.text)
+                        addProperty("done", t.done)
+                    })
+                }
+                JsonObject().apply { addProperty("ok", true); add("todos", arr) }
+            }
+            "toggle_todo" -> {
+                val ok = tasksChatStore.toggleTodo(args.optString("target"))
+                if (ok) DirectTools.ok("Updated task.") else DirectTools.err("not_found", "Task not found.")
+            }
+            "delete_todo" -> {
+                val ok = tasksChatStore.deleteTodo(args.optString("target"))
+                if (ok) DirectTools.ok("Task deleted.") else DirectTools.err("not_found", "Task not found.")
+            }
+            "add_shopping_item" -> {
+                val n = args.optString("name")
+                if (n.isBlank()) DirectTools.err("invalid_args", "Item name is empty.")
+                else {
+                    val saved = tasksChatStore.addShoppingItem(n)
+                    DirectTools.ok("Added '${saved.name}' to shopping list.")
+                }
+            }
+            "list_shopping_items" -> {
+                val arr = com.google.gson.JsonArray()
+                tasksChatStore.shopping.value.forEach { s ->
+                    arr.add(JsonObject().apply {
+                        addProperty("id", s.id)
+                        addProperty("name", s.name)
+                        addProperty("bought", s.bought)
+                    })
+                }
+                JsonObject().apply { addProperty("ok", true); add("items", arr) }
+            }
+            "remove_shopping_item" -> {
+                val ok = tasksChatStore.removeShoppingItem(args.optString("target"))
+                if (ok) DirectTools.ok("Removed from shopping list.") else DirectTools.err("not_found", "Item not found.")
+            }
+            "get_morning_briefing" -> handleMorningBriefing()
             "read_clipboard" -> extraTools.readClipboard()
             "copy_to_clipboard" -> extraTools.copyToClipboard(args.optString("text"))
             "keyboard_action" -> handleKeyboardAction(args.optString("action"))
@@ -171,6 +231,12 @@ class ToolDispatcher(
                 on = args.optBoolean("on", true),
                 template = args.optString("template").ifBlank { null }
             )
+            "keep_replying_to" -> handleKeepReplyingTo(
+                sender = args.optString("sender"),
+                on = args.optBoolean("on", true),
+                note = args.optString("note").ifBlank { null }
+            )
+            "list_active_chats" -> handleListActiveChats()
             "list_routines" -> extraTools.listRoutines()
             "create_routine" -> extraTools.createRoutine(
                 name = args.optString("name"),
@@ -261,6 +327,60 @@ class ToolDispatcher(
                 query = args.optString("query"),
                 preferBengali = prefs?.uiLanguage?.value != "en"
             )
+            "run_security_check" -> {
+                val report = com.jarvis.assistant.security.DeviceSecurityScanner.runSecurityCheck(appContext)
+                prefs?.setLastSecurityCheckMs(report.checkedAtMs)
+                com.jarvis.assistant.security.DeviceSecurityScanner.toSecurityCheckJson(report)
+            }
+            "get_spy_risk_report" -> {
+                val risks = com.jarvis.assistant.security.DeviceSecurityScanner.buildSpyRiskReport(appContext)
+                com.jarvis.assistant.security.DeviceSecurityScanner.toSpyRiskJson(risks)
+            }
+            "audit_sideloaded_apps" -> {
+                val apps = com.jarvis.assistant.security.DeviceSecurityScanner.auditInstalledApps(appContext)
+                com.jarvis.assistant.security.DeviceSecurityScanner.toAuditJson(apps)
+            }
+            "check_app_virustotal_hash" -> {
+                val pkg = args.optString("package_name").trim()
+                val vtKey = prefs?.getVirusTotalApiKey().orEmpty()
+                if (pkg.isBlank()) {
+                    DirectTools.err("invalid_args", "Package name is required.")
+                } else if (vtKey.isBlank()) {
+                    DirectTools.err("missing_vt_key", "Ask the user to add their own VirusTotal API key inside the Security screen.")
+                } else {
+                    val hash = com.jarvis.assistant.security.DeviceSecurityScanner.computeApkSha256(appContext, pkg)
+                        ?: return DirectTools.err("hash_failed", "Could not compute SHA-256 hash for $pkg.")
+                    val res = com.jarvis.assistant.security.DeviceSecurityScanner.checkHashWithVirusTotal(hash, vtKey)
+                    JsonObject().apply {
+                        addProperty("ok", res.ok)
+                        addProperty("package", pkg)
+                        addProperty("sha256", res.sha256)
+                        addProperty("malicious", res.malicious)
+                        addProperty("suspicious", res.suspicious)
+                        addProperty("harmless", res.harmless)
+                        addProperty("undetected", res.undetected)
+                        addProperty("message", res.message)
+                    }
+                }
+            }
+            "uninstall_app" -> {
+                val pkg = args.optString("package_name").trim()
+                val confirmed = args.optBoolean("user_confirmed", false)
+                if (pkg.isBlank()) {
+                    DirectTools.err("invalid_args", "Package name is required.")
+                } else if (!confirmed) {
+                    DirectTools.err("needs_confirmation", "Ask the user clearly if they want to open Android's uninstall dialog for $pkg first.")
+                } else {
+                    val ok = com.jarvis.assistant.security.DeviceSecurityScanner.openUninstallDialog(appContext, pkg)
+                    if (ok) DirectTools.ok("Opened Android's uninstall dialog for $pkg so you can confirm removal.")
+                    else DirectTools.err("uninstall_failed", "Could not open uninstall dialog for $pkg.")
+                }
+            }
+            "open_play_protect" -> {
+                val ok = com.jarvis.assistant.security.DeviceSecurityScanner.openPlayProtect(appContext)
+                if (ok) DirectTools.ok("Opened Google Play Protect for a full scan.")
+                else DirectTools.err("unavailable", "Could not open Play Protect on this device.")
+            }
             "set_voice" -> handleSetVoice(args.optString("name"))
             "task_done" -> {
                 resetTaskBudget()
@@ -282,13 +402,102 @@ class ToolDispatcher(
         return snapshotJson(svc, snap, screenChanged = true)
     }
 
-    private fun handleScreenshot(): JsonObject {
+    private fun handleScreenshot(saveToGallery: Boolean): JsonObject {
         val svc = JarvisAccessibilityService.instance
-            ?: return DirectTools.err("accessibility_off", "Phone control is off.")
+            ?: return DirectTools.err("accessibility_off", "Phone control is off. Ask the user to enable Accessibility for Jarvis in Settings.")
+        if (saveToGallery) {
+            val saved = svc.takeAndSaveSystemScreenshot()
+            return if (saved) {
+                DirectTools.ok("Screenshot saved to your Screenshots gallery.")
+            } else {
+                DirectTools.err("screenshot_failed", "Could not save screenshot (blocked app or Android version below 9).")
+            }
+        }
         val jpeg = svc.captureScreenshotJpeg()
-            ?: return DirectTools.err("screenshot_unavailable", "Screenshot unavailable or blocked on this app (requires Android 11+).")
+            ?: return DirectTools.err("screenshot_unavailable", "Visual screenshot unavailable or blocked on this sensitive/password screen (requires Android 11+).")
         onScreenshotCaptured(jpeg)
-        return DirectTools.ok("Screenshot sent for visual inspection.")
+        return DirectTools.ok("Screenshot captured and sent for visual inspection.")
+    }
+
+    private fun handleSetScreenVision(on: Boolean): JsonObject {
+        val p = prefs ?: return DirectTools.err("unavailable", "Preferences unavailable.")
+        if (on && JarvisAccessibilityService.instance == null) {
+            return DirectTools.err("accessibility_off", "Enable Jarvis Phone Control (Accessibility) first so I can see the screen.")
+        }
+        p.setScreenVisionEnabled(on)
+        onScreenVisionChanged(on)
+        return DirectTools.ok(
+            if (on) "Live full-screen vision is now ON. I can see the screen while we talk (banking/password screens are skipped)."
+            else "Live full-screen vision is now OFF."
+        )
+    }
+
+    private fun handleKeepReplyingTo(sender: String, on: Boolean, note: String?): JsonObject {
+        val p = prefs ?: return DirectTools.err("unavailable", "Preferences unavailable.")
+        val cleaned = sender.trim()
+        if (cleaned.isEmpty()) return DirectTools.err("invalid_args", "Tell me which contact name to keep replying to.")
+        if (on) {
+            p.addKeepReplyingContact(cleaned, note)
+            return DirectTools.ok("Continuous smart auto-reply turned ON for '$cleaned'. I will keep replying to their messages contextually (OTPs and banking apps are always skipped).")
+        } else {
+            p.removeKeepReplyingContact(cleaned)
+            return DirectTools.ok("Stopped continuous auto-reply for '$cleaned'.")
+        }
+    }
+
+    private fun handleListActiveChats(): JsonObject {
+        val p = prefs ?: return DirectTools.err("unavailable", "Preferences unavailable.")
+        val arr = com.google.gson.JsonArray()
+        p.keepReplyingContacts.value.forEach { arr.add(it) }
+        return JsonObject().apply {
+            addProperty("ok", true)
+            add("contacts", arr)
+            addProperty("note", p.keepReplyingNote.value)
+        }
+    }
+
+    private fun handleDraftWhatsApp(recipient: String, message: String, userConfirmed: Boolean): JsonObject {
+        if (!userConfirmed) {
+            return DirectTools.err("needs_confirmation", "Confirm drafting WhatsApp message to '$recipient' first.")
+        }
+        val cleaned = recipient.trim()
+        val digits = cleaned.filter { it.isDigit() }
+        val encodedMsg = android.net.Uri.encode(message.trim())
+        return try {
+            val intent = if (digits.length >= 8) {
+                android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encodedMsg")
+                ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+            } else {
+                android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage("com.whatsapp")
+                    putExtra(android.content.Intent.EXTRA_TEXT, message.trim())
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            appContext.startActivity(intent)
+            DirectTools.ok("Opened WhatsApp with your drafted message ready to review and send.")
+        } catch (_: Exception) {
+            DirectTools.err("whatsapp_unavailable", "Could not open WhatsApp.")
+        }
+    }
+
+    private fun handleMorningBriefing(): JsonObject {
+        val weather = liveInfoTools.getWeather(null, prefs?.defaultCity?.value ?: "Dhaka")
+        val events = extraTools.readCalendarEventItems(limit = 5, daysAhead = 1)
+        val openTodos = tasksChatStore.todos.value.filterNot { it.done }.take(6).map { it.text }
+        val activeReminders = proStore.reminders.value.filterNot { it.fired }.take(5).map { it.text }
+        val calls = systemProTools.getRecentCallsJson(limit = 4, missedOnly = true)
+        return JsonObject().apply {
+            addProperty("ok", true)
+            add("weather", weather)
+            add("today_events", com.google.gson.JsonArray().apply { events.forEach { add(it.title) } })
+            add("open_todos", com.google.gson.JsonArray().apply { openTodos.forEach { add(it) } })
+            add("reminders", com.google.gson.JsonArray().apply { activeReminders.forEach { add(it) } })
+            add("missed_calls", calls)
+        }
     }
 
     private fun handleOpenApp(appName: String): JsonObject {

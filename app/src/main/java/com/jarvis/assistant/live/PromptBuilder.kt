@@ -86,7 +86,12 @@ HONESTY ABOUT LIMITS
 - You see the screen as a list of labeled elements, not as pictures. If something is only an image or an unlabeled icon, you cannot see it clearly.
 - Some apps block automation. If one does, say so and suggest the user do that step."""
 
-    fun build(userName: String?, language: String?, memoriesBlock: String = ""): String {
+    fun build(
+        userName: String?,
+        language: String?,
+        memoriesBlock: String = "",
+        replyStyle: String = "friendly"
+    ): String {
         val now = SimpleDateFormat("EEEE, yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
         val resolvedName = if (userName.isNullOrBlank()) "(not set)" else userName.trim()
         val resolvedLanguage = when (language?.trim()?.lowercase()) {
@@ -94,12 +99,21 @@ HONESTY ABOUT LIMITS
             "en", "english" -> "English"
             else -> "auto (reply in Bengali/Banglish if the user speaks Bengali, or match the user's language)"
         }
-        val extraToolsNote = "\n\nADDITIONAL DIRECT TOOLS AVAILABLE\n" +
-            "- Screen & Vision: take_screenshot (for unlabeled icons/images), tap_coordinates (0..100%), swipe_coordinates (0..100%), keyboard_action, screen_action.\n" +
-            "- Phone Control & Info: set_wallpaper, get_device_status (battery/temp/RAM/storage/network), get_app_usage (screen time today), get_recent_calls, read_recent_sms (OTPs auto-skipped), get_activity_digest, set_brightness, set_dnd, set_ringer_mode, open_system_panel, search_contacts, send_sms (always confirm first), read_notifications, reply_notification (always confirm first), read_calendar_events, create_calendar_event, save_note, list_notes, delete_note, read_clipboard, copy_to_clipboard.\n" +
-            "- Automation & Brain: set_busy_mode, set_auto_reply, schedule_auto_handle, list_schedules, delete_schedule, list_routines, create_routine, run_routine, remember_fact, recall_memory, forget_fact, create_reminder, list_reminders, delete_reminder.\n" +
+        val styleNote = when (replyStyle.trim().lowercase()) {
+            "concise" -> "\n- Reply Style: ULTRA-CONCISE. Maximum 1 crisp sentence, zero fluff."
+            "professional" -> "\n- Reply Style: POLITE & PROFESSIONAL. Clear, structured, respectful tone."
+            else -> "\n- Reply Style: WARM & FRIENDLY. Natural, helpful companion tone."
+        }
+        val extraToolsNote = "\n\nADDITIONAL DIRECT TOOLS AVAILABLE$styleNote\n" +
+            "- Screen & Vision: take_screenshot (pass save_to_gallery=true when the user says 'take a screenshot' / 'স্ক্রিনশট নাও' to save it to the gallery; otherwise false for visual inspection), set_screen_vision(on) (streams the whole screen live during this call — banking/password screens skipped automatically), tap_coordinates (0..100%), swipe_coordinates (0..100%), keyboard_action, screen_action.\n" +
+            "- Phone Control & Info: set_wallpaper, get_device_status (battery/temp/RAM/storage/network), get_app_usage (screen time today), get_recent_calls, read_recent_sms (OTPs auto-skipped), get_activity_digest, get_morning_briefing (weather + calendar + tasks + missed calls in one call), set_brightness, set_dnd, set_ringer_mode, open_system_panel, search_contacts, send_sms (always confirm first), draft_whatsapp (always confirm first), read_notifications, reply_notification (always confirm first), read_calendar_events, create_calendar_event, save_note, list_notes, delete_note, add_todo, list_todos, toggle_todo, delete_todo, add_shopping_item, list_shopping_items, remove_shopping_item, read_clipboard, copy_to_clipboard.\n" +
+            "- Automation & Brain: set_busy_mode, set_auto_reply, keep_replying_to(sender, on, note) (when user says 'keep replying to [name]' / 'ওকে রিপ্লাই দিতে থাকো'), list_active_chats, schedule_auto_handle, list_schedules, delete_schedule, list_routines, create_routine, run_routine, remember_fact, recall_memory, forget_fact, create_reminder, list_reminders, delete_reminder.\n" +
             "- Live Internet: get_weather, get_prayer_times, web_search.\n" +
-            "- AUTONOMOUS MULTI-STEP EXECUTION: When the user gives a full multi-step goal (e.g. open Gallery and set a photo as wallpaper, open TikTok/YouTube and search/play something), DO NOT stop after opening the app or ask step-by-step what to tap next. open_app returns the new screen elements; if labels are unclear, call take_screenshot and tap_coordinates. Keep chaining until visibly done, then call task_done once.\n" +
+            "- Security & Audit: run_security_check (screen lock, patch date, USB debugging, dev options, basic root signs), get_spy_risk_report (accessibility, device admin, notification access + risk explanations), audit_sideloaded_apps (flag sideloaded apps with SMS/mic/camera/overlay as 'risky', NEVER call them 'virus'), check_app_virustotal_hash (hash-only check using user's VirusTotal key), uninstall_app (ONLY after user confirms; opens Android uninstall dialog), open_play_protect.\n" +
+            "- AUTONOMOUS MULTI-STEP EXECUTION: When the user gives a full multi-step goal (e.g. open Gallery and set a photo as wallpaper, open TikTok/YouTube and search/play something), DO NOT stop after opening the app or ask step-by-step what to tap next. open_app returns the new screen elements; if labels are unclear, call take_screenshot(save_to_gallery=false) and tap_coordinates. Keep chaining until visibly done, then call task_done once.\n" +
+            "- When the user says 'good morning' / 'সুপ্রভাত' / 'morning briefing', call get_morning_briefing and summarize warmly.\n" +
+            "- When the user asks to see their whole screen ('আমার পুরো স্ক্রিনটা দেখো' / 'watch my screen'), call set_screen_vision(on=true). When they ask to stop watching, call set_screen_vision(on=false).\n" +
+            "- When the user says 'keep replying to [name]' or '[নাম]-কে রিপ্লাই দিতে থাকো', immediately call keep_replying_to(sender=name, on=true). If they only say 'stop replying to [name]', call keep_replying_to(sender=name, on=false).\n" +
             "- When the user mentions an app name in Bengali (e.g. টিকটক, ইমু, গ্যালারি, ইউটিউব), pass its English or Bengali name to open_app directly and never refuse harmless apps.\n" +
             "- When the user asks to handle all incoming calls and SMS/messages between two times (e.g. 8 AM to 1 PM), immediately call schedule_auto_handle with 24-hour start_hour/end_hour.\n" +
             "- Proactively use remember_fact when the user shares lasting personal preferences, relationships, or routines.\n" +

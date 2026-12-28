@@ -14,7 +14,9 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.telecom.TelecomManager
+import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import com.jarvis.assistant.automation.CallAudioProbe
 import com.jarvis.assistant.JarvisApplication
 import com.jarvis.assistant.automation.AutoReplyEngine
 import com.jarvis.assistant.tools.BlockedApps
@@ -80,12 +82,33 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         if (posted.isOngoing && !isIncomingCall) return
         if (title.isEmpty() && body.isEmpty()) return
 
-        // Skip sensitive OTP / password notifications to protect user security
-        val combinedLower = "$title $body".lowercase()
-        if (!isIncomingCall && SENSITIVE_WORDS.any { combinedLower.contains(it) }) return
-
+        // Never skip alerting the user about OTP / password / money / personal info!
+        val combinedText = "$title $body"
+        val isSensitive = !isIncomingCall && AutoReplyEngine.isSensitiveMessage(combinedText)
         val replyRef = findReplyAction(notification)
         val appLabel = resolveAppLabel(pkg)
+
+        if (isSensitive) {
+            val controller = (application as? JarvisApplication)?.controller
+            val isBn = controller?.prefs?.uiLanguage?.value != "en"
+            val senderLabel = title.ifBlank { appLabel }.take(50)
+            if (controller != null && (controller.prefs.autoReplyEnabled.value || controller.prefs.keepReplyingContacts.value.isNotEmpty())) {
+                SecurityNotifications.showQuietAlert(
+                    this,
+                    ("sens:$pkg:$senderLabel").hashCode(),
+                    if (isBn) "নিজে উত্তর দিন: $senderLabel" else "Manual reply needed: $senderLabel",
+                    if (isBn) "OTP, পাসওয়ার্ড, টাকা বা ব্যক্তিগত তথ্য সংক্রান্ত মেসেজ — Jarvis উত্তর দেয়নি।"
+                    else "Sensitive topic (OTP/password/money/personal info) — Jarvis did not reply."
+                )
+                controller.localStore.recordAutomationEvent(
+                    appLabel = appLabel,
+                    sender = senderLabel,
+                    action = "sensitive_skipped_alerted",
+                    sentText = if (isBn) "স্বয়ংক্রিয় উত্তর বন্ধ রাখা হয়েছে" else "Skipped auto-reply for safety"
+                )
+            }
+            return
+        }
 
         val item = JarvisNotificationItem(
             id = posted.key,
@@ -114,7 +137,7 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         val controller = (application as? JarvisApplication)?.controller ?: return
         val prefs = controller.prefs
         val activeSchedule = controller.localStore.findActiveScheduleNow()
-        val handleCallsNow = prefs.busyModeEnabled.value || (activeSchedule?.handleCalls == true)
+        val handleCallsNow = prefs.busyModeEnabled.value || prefs.autoCallAnswerEnabled.value || (activeSchedule?.handleCalls == true)
         val handleMessagesNow = prefs.autoReplyEnabled.value || (activeSchedule?.handleMessages == true)
 
         // Check VIP contacts and emergency repeat-call bypass
@@ -154,13 +177,22 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             AutoReplyEngine.speakBusyAnnouncement(this, announcement, isBn)
         }
 
+        // Strict Allowlist ONLY rule for incoming calls & auto-replies
+        val phoneNumberHint = lookupCallerPhone(item.sender)
+        val isAllowedContact = prefs.isContactAllowed(item.sender, phoneNumberHint)
+
         if (isIncomingCall && handleCallsNow) {
+            if (!isAllowedContact) {
+                // Do not touch calls from contacts not explicitly allowed by the user
+                return
+            }
             val scheduleMsg = activeSchedule?.customMessage?.takeIf { it.isNotBlank() }
             handleBusyIncomingCall(
                 key = "$pkg:${item.sender.lowercase()}",
                 notificationId = item.id,
                 appLabel = appLabel,
                 sender = item.sender.ifBlank { appLabel },
+                phoneNumber = phoneNumberHint,
                 notification = notification,
                 replyRef = replyRef,
                 overrideMessage = scheduleMsg
@@ -168,57 +200,114 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        if (!isIncomingCall && replyRef != null && handleMessagesNow) {
-            val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
-            if (prefs.skipGroupChats.value && isGroup) return
+        val keepList = prefs.keepReplyingContacts.value
+        val isKeepReplyingMatch = !isIncomingCall && item.sender.isNotBlank() &&
+            keepList.any { target ->
+                val t = target.trim().lowercase()
+                t.isNotEmpty() && (senderLower.contains(t) || t.contains(senderLower))
+            }
+
+        if (!isIncomingCall && (handleMessagesNow || isKeepReplyingMatch)) {
+            // 1. NEVER reply in group chats (strict rule)
+            val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ||
+                !extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE).isNullOrBlank()
+            if (isGroup) return
+
+            // 2. Check supported messaging app
             val isKnownOrSms = AutoReplyEngine.SUPPORTED_APPS.any { it.packageName == pkg } ||
-                pkg.contains(".mms") || pkg.contains("messaging") || pkg.contains("imo.android")
-            val appAllowed = (pkg in prefs.autoReplyApps.value) ||
+                pkg.contains(".mms") || pkg.contains("messaging") || pkg.contains("imo.android") ||
+                pkg.contains("whatsapp") || pkg.contains("telegram") || pkg.contains("orca")
+            val appAllowed = isKeepReplyingMatch ||
+                (pkg in prefs.autoReplyApps.value) ||
                 (activeSchedule?.handleMessages == true && isKnownOrSms) ||
                 (prefs.autoReplyEnabled.value && (pkg.contains(".mms") || pkg.contains("messaging")) &&
                     "com.google.android.apps.messaging" in prefs.autoReplyApps.value)
             if (!appAllowed) return
+
+            // 3. STRICT ALLOWLIST ONLY: must match selected contacts (or explicit keepReplying contact)
+            if (!isAllowedContact && !isKeepReplyingMatch) return
+
+            // 4. Honor exclusion list
             val excluded = prefs.excludedContacts.value
                 .split(',')
                 .map { it.trim().lowercase() }
                 .filter { it.isNotEmpty() }
-            if (excluded.any { item.sender.lowercase().contains(it) }) return
-            if (!AutoReplyEngine.canAutoReplySender("$pkg:${item.sender.lowercase()}")) return
+            if (excluded.any { senderLower.contains(it) }) return
+
+            // 5. If WhatsApp / imo / chat notification has NO RemoteInput reply button, notify user honestly
+            if (replyRef == null) {
+                val isBn = prefs.uiLanguage.value != "en"
+                val senderLabel = item.sender.ifBlank { appLabel }
+                SecurityNotifications.showQuietAlert(
+                    this,
+                    ("noreply:$pkg:$senderLabel").hashCode(),
+                    if (isBn) "রিপ্লাই বাটন পাওয়া যায়নি ($appLabel)" else "No reply button ($appLabel)",
+                    if (isBn) "$senderLabel-এর মেসেজে RemoteInput রিপ্লাই বাটন নেই। নিজে রিপ্লাই দিন।"
+                    else "No reply button found on $senderLabel's notification. Please reply manually."
+                )
+                controller.localStore.recordAutomationEvent(
+                    appLabel = appLabel,
+                    sender = senderLabel,
+                    action = "no_reply_button",
+                    sentText = if (isBn) "ইউজারকে জানানো হয়েছে" else "User notified to reply manually"
+                )
+                return
+            }
+
+            // 6. Duplicate & strict 1-per-minute cooldown check
+            val senderKey = "$pkg:$senderLower"
+            if (AutoReplyEngine.isDuplicateIncoming(senderKey, item.text)) return
+            if (!AutoReplyEngine.canAutoReplySender(senderKey, continuousMode = isKeepReplyingMatch)) return
+
+            AutoReplyEngine.recordTurn(senderKey, fromOtherPerson = true, text = item.text)
 
             val apiKey = prefs.getApiKey()
-            val useAi = prefs.autoReplyAiMode.value
+            val useAi = if (isKeepReplyingMatch) true else prefs.autoReplyAiMode.value
             val replyLang = prefs.language.value
             val template = activeSchedule?.customMessage?.takeIf { it.isNotBlank() }
                 ?: prefs.autoReplyTemplate.value
             val busyNow = handleCallsNow
+            val personaNote = if (isKeepReplyingMatch) prefs.keepReplyingNote.value else ""
+            val isFirstReply = !prefs.hasDisclosedAiInChat(senderKey)
 
             scope.launch {
-                val replyText = AutoReplyEngine.generateReplyBlocking(
+                val result = AutoReplyEngine.generateReplyBlocking(
                     apiKey = apiKey,
                     useAi = useAi,
                     replyLanguage = replyLang,
                     appLabel = appLabel,
+                    senderKey = senderKey,
                     sender = item.sender,
                     incomingText = item.text,
                     template = template,
-                    busyMode = busyNow
+                    busyMode = busyNow,
+                    continuousMode = isKeepReplyingMatch,
+                    personaNote = personaNote,
+                    isFirstReplyInChat = isFirstReply
                 )
-                val sent = sendReply(item.id, replyText)
+                val sent = sendReply(item.id, result.text)
                 if (sent) {
-                    val tag = if (activeSchedule != null) {
-                        "schedule:${activeSchedule.label}"
-                    } else if (useAi && apiKey.isNotBlank()) {
-                        "ai_reply"
-                    } else {
-                        "template_reply"
+                    if (isFirstReply) prefs.markAiDisclosedInChat(senderKey)
+                    AutoReplyEngine.recordTurn(senderKey, fromOtherPerson = false, text = result.text)
+                    val tag = when {
+                        isFirstReply -> "first_ai_reply"
+                        isKeepReplyingMatch && result.usedAi -> "keep_reply_ai"
+                        isKeepReplyingMatch -> "keep_reply:${result.errorNote ?: "tpl"}"
+                        activeSchedule != null -> "schedule:${activeSchedule.label}"
+                        result.usedAi -> "ai_reply"
+                        result.errorNote != null && useAi -> "tpl:${result.errorNote}"
+                        else -> "template_reply"
                     }
                     controller.localStore.recordAutomationEvent(
                         appLabel = appLabel,
                         sender = item.sender.ifBlank { appLabel },
                         action = tag,
-                        sentText = replyText
+                        sentText = result.text
                     )
-                    controller.recordExternalAction("auto_reply:$appLabel", true)
+                    controller.recordExternalAction(
+                        if (isKeepReplyingMatch) "keep_reply:$appLabel" else "auto_reply:$appLabel",
+                        true
+                    )
                 }
             }
         }
@@ -226,6 +315,7 @@ class JarvisNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
+        cancelPendingCallForKey(key)
         synchronized(buffer) {
             buffer.removeAll { it.id == key }
             replyActions.remove(key)
@@ -238,6 +328,7 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         notificationId: String,
         appLabel: String,
         sender: String,
+        phoneNumber: String?,
         notification: Notification,
         replyRef: ReplyActionRef?,
         overrideMessage: String? = null
@@ -245,24 +336,52 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         if (!AutoReplyEngine.canHandleCall(key)) return
         val controller = (application as? JarvisApplication)?.controller ?: return
         val prefs = controller.prefs
-        val mode = prefs.busyCallAction.value
         val busyMsg = overrideMessage?.takeIf { it.isNotBlank() }
-            ?: prefs.busyCallMessage.value.ifBlank { "আমি এখন ব্যস্ত আছি, পরে কল দেব।" }
+            ?: prefs.busyCallMessage.value.ifBlank { CallAudioProbe.DEFAULT_BUSY_CALL_SPEECH }
         val isBn = prefs.uiLanguage.value != "en"
 
+        val wantsAnswerSpeaker = prefs.autoCallAnswerEnabled.value ||
+            prefs.busyCallAction.value == AutoReplyEngine.CALL_ACTION_ANSWER_SPEAKER_TTS
         val answerAction = findCallAction(notification, listOf("answer", "accept", "pick", "রিসিভ", "উত্তর"))
         val declineAction = findCallAction(notification, listOf("decline", "reject", "hang", "dismiss", "কাট", "বাতিল"))
 
-        when (mode) {
-            AutoReplyEngine.CALL_ACTION_ANSWER_SPEAKER_TTS -> {
-                var answered = false
-                if (answerAction != null) {
+        if (wantsAnswerSpeaker) {
+            // HONEST AUDIO CHECK: Never pretend in-call audio works if probe hasn't confirmed it!
+            val probeStatus = prefs.callAudioProbeStatus.value
+            val hasAnswerPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) ==
+                PackageManager.PERMISSION_GRANTED
+
+            if (probeStatus != CallAudioProbe.STATUS_SUPPORTED || (!hasAnswerPerm && answerAction == null)) {
+                // Decline cleanly & send SMS fallback (never fake it)
+                var declined = CallAudioProbe.tryEndRingingCall(this)
+                if (!declined && declineAction != null) {
                     try {
-                        answerAction.actionIntent.send()
-                        answered = true
+                        declineAction.actionIntent.send()
+                        declined = true
                     } catch (_: Exception) {
                     }
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                }
+                val smsSent = CallAudioProbe.trySendFallbackSms(this, phoneNumber, busyMsg)
+                val replySent = !smsSent && replyRef != null && sendReply(notificationId, busyMsg)
+                val note = when {
+                    smsSent -> "কল কেটে SMS পাঠানো হয়েছে (কল-অডিও পরীক্ষিত/সমর্থিত নয়)"
+                    replySent -> "কল কেটে রিপ্লাই পাঠানো হয়েছে"
+                    declined -> "কল কাটা হয়েছে (SMS পারমিশন/নম্বর পাওয়া যায়নি)"
+                    else -> "কল-অডিও সমর্থিত নয় — কল রিসিভ করা হয়নি"
+                }
+                controller.localStore.recordAutomationEvent(appLabel, sender, "call_fallback_sms", note)
+                controller.recordExternalAction("call_fallback:$appLabel", declined || smsSent || replySent)
+                return
+            }
+
+            // Wait 5 seconds, then answer with TelecomManager.acceptRingingCall() and speak on speakerphone
+            cancelPendingCallForKey(notificationId)
+            val runnable = Runnable {
+                pendingCallRunnables.remove(notificationId)
+                if (!prefs.autoCallAnswerEnabled.value && !prefs.busyModeEnabled.value) return@Runnable
+                var answered = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) ==
                     PackageManager.PERMISSION_GRANTED
                 ) {
@@ -274,46 +393,101 @@ class JarvisNotificationListenerService : NotificationListenerService() {
                     } catch (_: Exception) {
                     }
                 }
+                if (!answered && answerAction != null) {
+                    try {
+                        answerAction.actionIntent.send()
+                        answered = true
+                    } catch (_: Exception) {
+                    }
+                }
                 if (answered) {
-                    Handler(Looper.getMainLooper()).postDelayed({
+                    mainHandler.postDelayed({
                         AutoReplyEngine.speakBusyAnnouncement(this, busyMsg, isBn)
                     }, 1200L)
-                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_answer_tts", busyMsg)
-                    controller.recordExternalAction("busy_call:$appLabel", true)
-                } else if (replyRef != null && sendReply(notificationId, busyMsg)) {
-                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_reply", busyMsg)
-                    controller.recordExternalAction("busy_reply:$appLabel", true)
-                }
-            }
-
-            AutoReplyEngine.CALL_ACTION_NOTIFY_REPLY -> {
-                if (replyRef != null && sendReply(notificationId, busyMsg)) {
-                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_reply", busyMsg)
-                    controller.recordExternalAction("busy_reply:$appLabel", true)
+                    controller.localStore.recordAutomationEvent(appLabel, sender, "auto_answer_5s_tts", busyMsg)
+                    controller.recordExternalAction("auto_call:$appLabel", true)
                 } else {
-                    controller.localStore.recordAutomationEvent(appLabel, sender, "busy_alert", busyMsg)
+                    val smsSent = CallAudioProbe.trySendFallbackSms(this, phoneNumber, busyMsg)
+                    controller.localStore.recordAutomationEvent(
+                        appLabel,
+                        sender,
+                        "auto_answer_failed",
+                        if (smsSent) "রিসিভ ব্যর্থ — SMS পাঠানো হয়েছে" else "রিসিভ করা যায়নি"
+                    )
                 }
             }
+            pendingCallRunnables[notificationId] = runnable
+            mainHandler.postDelayed(runnable, 5000L)
+            controller.localStore.recordAutomationEvent(
+                appLabel,
+                sender,
+                "auto_call_waiting_5s",
+                if (isBn) "৫ সেকেন্ড পর রিসিভ হবে..." else "Answering in 5 seconds..."
+            )
+            return
+        }
 
-            else -> { // CALL_ACTION_DECLINE_REPLY
-                var declined = false
-                if (declineAction != null) {
+        // Standard decline + SMS/reply fallback mode
+        when (prefs.busyCallAction.value) {
+            AutoReplyEngine.CALL_ACTION_NOTIFY_REPLY -> {
+                val replied = replyRef != null && sendReply(notificationId, busyMsg)
+                val smsSent = !replied && CallAudioProbe.trySendFallbackSms(this, phoneNumber, busyMsg)
+                controller.localStore.recordAutomationEvent(
+                    appLabel, sender,
+                    if (replied || smsSent) "busy_reply" else "busy_alert",
+                    busyMsg
+                )
+            }
+
+            else -> {
+                var declined = CallAudioProbe.tryEndRingingCall(this)
+                if (!declined && declineAction != null) {
                     try {
                         declineAction.actionIntent.send()
                         declined = true
                     } catch (_: Exception) {
                     }
                 }
-                val replied = if (replyRef != null) sendReply(notificationId, busyMsg) else false
+                val smsSent = CallAudioProbe.trySendFallbackSms(this, phoneNumber, busyMsg)
+                val replied = !smsSent && replyRef != null && sendReply(notificationId, busyMsg)
                 val tag = when {
+                    declined && smsSent -> "decline_and_sms"
                     declined && replied -> "busy_decline_reply"
                     declined -> "busy_decline"
+                    smsSent -> "sms_sent"
                     replied -> "busy_reply"
                     else -> "busy_seen"
                 }
                 controller.localStore.recordAutomationEvent(appLabel, sender, tag, busyMsg)
-                controller.recordExternalAction("busy_call:$appLabel", declined || replied)
+                controller.recordExternalAction("busy_call:$appLabel", declined || smsSent || replied)
             }
+        }
+    }
+
+    private fun lookupCallerPhone(sender: String): String? {
+        val cleaned = sender.trim()
+        if (cleaned.isEmpty()) return null
+        val directDigits = cleaned.filter { it.isDigit() || it == '+' }
+        if (directDigits.length >= 6 && cleaned.all { it.isDigit() || it in "+- ()" }) {
+            return directDigits
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        return try {
+            contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$cleaned%"),
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -413,7 +587,20 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             }
         }
 
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val pendingCallRunnables = mutableMapOf<String, Runnable>()
+
+        private fun cancelPendingCallForKey(key: String) {
+            pendingCallRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        }
+
+        fun cancelAllPendingAutoCalls() {
+            pendingCallRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+            pendingCallRunnables.clear()
+        }
+
         fun clearAll() {
+            cancelAllPendingAutoCalls()
             synchronized(buffer) {
                 buffer.clear()
                 replyActions.clear()

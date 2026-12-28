@@ -78,13 +78,42 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Captures and saves a real screenshot to the device Screenshots gallery (Android 9+ / API 28+).
+     * Zero storage permissions needed — Android handles saving, preview, and notification.
+     */
+    fun takeAndSaveSystemScreenshot(): Boolean {
+        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        if (BlockedApps.isPackageBlocked(currentPkg)) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Returns true if the active screen currently contains any password input field.
+     */
+    private fun hasPasswordField(node: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
+        if (node == null || depth > 14) return false
+        if (node.isPassword && node.isVisibleToUser) return true
+        val count = node.childCount
+        for (i in 0 until count) {
+            if (hasPasswordField(node.getChild(i), depth + 1)) return true
+        }
+        return false
+    }
+
+    /**
      * Captures a compressed JPEG screenshot on Android 11+ for Gemini Live vision.
-     * Strictly refuses to capture blocked banking/payment/password apps.
+     * Strictly refuses to capture blocked banking/payment/password apps or password screens.
      */
     fun captureScreenshotJpeg(maxWidth: Int = 720, quality: Int = 68): ByteArray? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        val root = rootInActiveWindow
+        val currentPkg = root?.packageName?.toString()
         if (BlockedApps.isPackageBlocked(currentPkg)) return null
+        if (hasPasswordField(root)) return null
 
         val latch = CountDownLatch(1)
         var jpegBytes: ByteArray? = null

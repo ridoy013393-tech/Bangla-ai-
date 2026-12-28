@@ -36,9 +36,14 @@ data class JarvisTriggerRule(
  * and If-Then device event triggers.
  */
 class JarvisProStore(context: Context) {
-    private val prefs = context.applicationContext
-        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val memoryPrefs = createEncryptedMemoryPrefs(appContext)
     private val gson = Gson()
+
+    init {
+        migrateLegacyMemoriesIfNeeded()
+    }
 
     private val _memories = MutableStateFlow(loadMemories())
     val memories: StateFlow<List<JarvisMemoryItem>> = _memories.asStateFlow()
@@ -49,6 +54,34 @@ class JarvisProStore(context: Context) {
     private val _triggers = MutableStateFlow(loadTriggers())
     val triggers: StateFlow<List<JarvisTriggerRule>> = _triggers.asStateFlow()
 
+    private fun createEncryptedMemoryPrefs(ctx: Context): android.content.SharedPreferences {
+        return try {
+            val masterKey = androidx.security.crypto.MasterKey.Builder(ctx)
+                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            androidx.security.crypto.EncryptedSharedPreferences.create(
+                ctx,
+                ENCRYPTED_MEMORY_PREFS,
+                masterKey,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Exception) {
+            // Fallback to private app prefs only if Keystore is unavailable on unusual devices
+            prefs
+        }
+    }
+
+    private fun migrateLegacyMemoriesIfNeeded() {
+        val legacy = prefs.getString(KEY_MEMORIES, null)
+        if (!legacy.isNullOrBlank() && memoryPrefs !== prefs) {
+            if (memoryPrefs.getString(KEY_MEMORIES, null).isNullOrBlank()) {
+                memoryPrefs.edit { putString(KEY_MEMORIES, legacy) }
+            }
+            prefs.edit { remove(KEY_MEMORIES) }
+        }
+    }
+
     fun saveMemory(key: String, value: String): JarvisMemoryItem {
         val k = key.trim().take(48)
         val v = value.trim().take(240)
@@ -56,7 +89,7 @@ class JarvisProStore(context: Context) {
         val existing = _memories.value.filterNot { it.key.equals(k, ignoreCase = true) }
         val item = JarvisMemoryItem(UUID.randomUUID().toString().take(8), k, v, now)
         val next = (listOf(item) + existing).take(60)
-        prefs.edit { putString(KEY_MEMORIES, gson.toJson(next)) }
+        memoryPrefs.edit { putString(KEY_MEMORIES, gson.toJson(next)) }
         _memories.value = next
         return item
     }
@@ -65,9 +98,14 @@ class JarvisProStore(context: Context) {
         val before = _memories.value
         val next = before.filterNot { it.id == id || it.key.equals(id, ignoreCase = true) }
         if (next.size == before.size) return false
-        prefs.edit { putString(KEY_MEMORIES, gson.toJson(next)) }
+        memoryPrefs.edit { putString(KEY_MEMORIES, gson.toJson(next)) }
         _memories.value = next
         return true
+    }
+
+    fun clearAllMemories() {
+        memoryPrefs.edit { remove(KEY_MEMORIES) }
+        _memories.value = emptyList()
     }
 
     fun formatMemoriesForPrompt(): String {
@@ -135,7 +173,7 @@ class JarvisProStore(context: Context) {
     }
 
     private fun loadMemories(): List<JarvisMemoryItem> {
-        val raw = prefs.getString(KEY_MEMORIES, null) ?: return emptyList()
+        val raw = memoryPrefs.getString(KEY_MEMORIES, null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<JarvisMemoryItem>>() {}.type
             gson.fromJson<List<JarvisMemoryItem>>(raw, type) ?: emptyList()
@@ -191,6 +229,7 @@ class JarvisProStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "jarvis_pro_store"
+        private const val ENCRYPTED_MEMORY_PREFS = "jarvis_encrypted_memories"
         private const val KEY_MEMORIES = "memories_json"
         private const val KEY_REMINDERS = "reminders_json"
         private const val KEY_TRIGGERS = "triggers_json"

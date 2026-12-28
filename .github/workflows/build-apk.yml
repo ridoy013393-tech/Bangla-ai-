@@ -35,10 +35,19 @@ jobs:
 
       # Restore persistent signing keystore so every build updates in-place
       # without requiring uninstall. Optional permanent secret: DEBUG_KEYSTORE_BASE64.
-      - name: Restore cached debug keystore
-        if: env.HAS_SECRET != 'true'
+      - name: Check keystore secret
+        id: check_secret
         env:
-          HAS_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 != '' }}
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "has_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secret=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore cached debug keystore
+        if: steps.check_secret.outputs.has_secret != 'true'
         uses: actions/cache@v4
         with:
           path: debug.keystore
@@ -49,13 +58,13 @@ jobs:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > debug.keystore
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > debug.keystore
             echo "Restored debug.keystore from GitHub secret."
           elif [ -f debug.keystore ]; then
             echo "Reusing cached debug.keystore."
           else
             echo "Generating new debug.keystore (will be cached for future updates)."
-            keytool -genkey -v -keystore debug.keystore \
+            keytool -genkeypair -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey \
               -keypass android -keyalg RSA -keysize 2048 \
               -validity 10000 \
@@ -96,6 +105,7 @@ jobs:
         run: |
           gh release delete "$TAG" --yes 2>/dev/null || true
           gh release create "$TAG" Jarvis-debug.apk \
+            --target "${{ github.sha }}" \
             --title "Jarvis $TAG (Build $VC)" \
             --notes "Automatic build $TAG (versionCode $VC). Install directly over the previous version to keep all data and settings." \
             --latest

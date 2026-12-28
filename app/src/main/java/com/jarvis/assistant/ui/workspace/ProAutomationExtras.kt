@@ -14,8 +14,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BubbleChart
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -45,6 +48,10 @@ internal fun ProAutomationExtras(
     allowRepeatCalls: Boolean,
     announceNotifications: Boolean,
     events: List<JarvisAutomationEvent>,
+    keepReplyingContacts: Set<String>,
+    keepReplyingNote: String,
+    onAddKeepReplying: (String, String?) -> Unit,
+    onRemoveKeepReplying: (String) -> Unit,
     onToggleFloatingOrb: (Boolean) -> Unit,
     onSaveVipContacts: (String) -> Unit,
     onToggleRepeatCalls: (Boolean) -> Unit,
@@ -52,11 +59,127 @@ internal fun ProAutomationExtras(
 ) {
     val palette = LocalJarvisPalette.current
     var vipDraft by remember(vipContacts) { mutableStateOf(vipContacts) }
+    var chatNameDraft by remember { mutableStateOf("") }
+    var chatNoteDraft by remember(keepReplyingNote) { mutableStateOf(keepReplyingNote) }
 
     val cutoff8h = System.currentTimeMillis() - 8 * 3600_000L
     val last8h = events.filter { it.timestampMs >= cutoff8h }
     val calls8h = last8h.count { it.action.startsWith("busy_") }
     val replies8h = last8h.count { !it.action.startsWith("busy_") }
+
+    // Continuous Per-Contact AI Auto-Reply Card
+    SectionCard(
+        icon = Icons.Rounded.Forum,
+        title = if (copy.isBn) "যাদের সাথে রিপ্লাই চলছে" else "continuous chat replies",
+        accent = if (keepReplyingContacts.isNotEmpty()) palette.activeAccent else palette.foreground,
+        trailing = {}
+    ) {
+        Text(
+            text = if (copy.isBn) {
+                "যেকোনো কন্টাক্টের নাম লিখুন বা ভয়েসে বলুন: \"রাহুলকে রিপ্লাই দিতে থাকো\" — জারভিস নিজে থেকে কথোপকথন চালিয়ে যাবে।"
+            } else {
+                "Add a contact name or say: \"Keep replying to Rahul\" — Jarvis will reply naturally across messages."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.secondary
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.divider, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (chatNameDraft.isEmpty()) {
+                    Text(if (copy.isBn) "কন্টাক্টের নাম..." else "Contact name...", style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
+                }
+                BasicTextField(
+                    value = chatNameDraft,
+                    onValueChange = { chatNameDraft = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.foreground),
+                    cursorBrush = SolidColor(palette.foreground),
+                    modifier = Modifier.fillMaxWidth().testTag("keep_reply_name_input")
+                )
+            }
+            Text(
+                text = if (copy.isBn) "চালু" else "start",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.activeAccent,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        if (chatNameDraft.isNotBlank()) {
+                            onAddKeepReplying(chatNameDraft.trim(), chatNoteDraft.trim().ifBlank { null })
+                            chatNameDraft = ""
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .testTag("keep_reply_add_button")
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.divider, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+        ) {
+            if (chatNoteDraft.isEmpty()) {
+                Text(
+                    if (copy.isBn) "নির্দেশনা (ঐচ্ছিক): যেমন বন্ধুদের মতো নরমাল কথা বলো" else "Instruction (optional): e.g. be friendly, tell them I'm out",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondary
+                )
+            }
+            BasicTextField(
+                value = chatNoteDraft,
+                onValueChange = { chatNoteDraft = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                cursorBrush = SolidColor(palette.foreground),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (keepReplyingContacts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            keepReplyingContacts.forEach { name ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.activeAccent.copy(alpha = 0.10f))
+                        .border(1.dp, palette.activeAccent.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(name, style = MaterialTheme.typography.bodyMedium, color = palette.activeAccent, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onRemoveKeepReplying(name) }
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = if (copy.isBn) "বন্ধ করুন" else "Stop",
+                            tint = palette.warningAccent
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(16.dp))
 
     // Floating Orb Bubble Card
     SectionCard(

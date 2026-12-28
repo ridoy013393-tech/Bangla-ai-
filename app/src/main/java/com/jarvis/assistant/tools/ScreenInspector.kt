@@ -33,7 +33,7 @@ data class ScreenSnapshot(
  * caps at 60 elements, computes SHA-256 signature, and formats untrusted screen text safely.
  */
 object ScreenInspector {
-    private const val MAX_ELEMENTS = 60
+    private const val MAX_ELEMENTS = 90
     private const val MAX_LABEL_CHARS = 60
 
     fun inspect(root: AccessibilityNodeInfo?, screenWidth: Int, screenHeight: Int): ScreenSnapshot {

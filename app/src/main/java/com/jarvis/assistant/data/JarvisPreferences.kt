@@ -117,6 +117,71 @@ class JarvisPreferences(context: Context) {
     private val _githubRepo = MutableStateFlow(uiPrefs.getString(KEY_GITHUB_REPO, "") ?: "")
     val githubRepo: StateFlow<String> = _githubRepo.asStateFlow()
 
+    private val _screenVisionEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_SCREEN_VISION, false))
+    val screenVisionEnabled: StateFlow<Boolean> = _screenVisionEnabled.asStateFlow()
+
+    private val _keepReplyingContacts = MutableStateFlow(
+        (uiPrefs.getStringSet(KEY_KEEP_REPLYING_CONTACTS, emptySet()) ?: emptySet()).toSet()
+    )
+    val keepReplyingContacts: StateFlow<Set<String>> = _keepReplyingContacts.asStateFlow()
+
+    private val _keepReplyingNote = MutableStateFlow(uiPrefs.getString(KEY_KEEP_REPLYING_NOTE, "") ?: "")
+    val keepReplyingNote: StateFlow<String> = _keepReplyingNote.asStateFlow()
+
+    private val _replyStyle = MutableStateFlow(uiPrefs.getString(KEY_REPLY_STYLE, STYLE_FRIENDLY) ?: STYLE_FRIENDLY)
+    val replyStyle: StateFlow<String> = _replyStyle.asStateFlow()
+
+    private val _conversationHistoryEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_CONV_HISTORY_ENABLED, false))
+    val conversationHistoryEnabled: StateFlow<Boolean> = _conversationHistoryEnabled.asStateFlow()
+
+    private val _wakeSensitivity = MutableStateFlow(uiPrefs.getString(KEY_WAKE_SENSITIVITY, SENS_NORMAL) ?: SENS_NORMAL)
+    val wakeSensitivity: StateFlow<String> = _wakeSensitivity.asStateFlow()
+
+    private val _batterySaverMode = MutableStateFlow(uiPrefs.getBoolean(KEY_BATTERY_SAVER, false))
+    val batterySaverMode: StateFlow<Boolean> = _batterySaverMode.asStateFlow()
+
+    private val _apiCallsToday = MutableStateFlow(loadTodayApiCount())
+    val apiCallsToday: StateFlow<Int> = _apiCallsToday.asStateFlow()
+
+    private val _apiCallsTotal = MutableStateFlow(uiPrefs.getInt(KEY_API_CALLS_TOTAL, 0))
+    val apiCallsTotal: StateFlow<Int> = _apiCallsTotal.asStateFlow()
+
+    private val _hasVirusTotalKey = MutableStateFlow(getVirusTotalApiKey().isNotBlank())
+    val hasVirusTotalKey: StateFlow<Boolean> = _hasVirusTotalKey.asStateFlow()
+
+    private val _maskedVirusTotalKey = MutableStateFlow(formatMaskedKey(getVirusTotalApiKey()))
+    val maskedVirusTotalKey: StateFlow<String> = _maskedVirusTotalKey.asStateFlow()
+
+    private val _newAppAlertEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_NEW_APP_ALERT, true))
+    val newAppAlertEnabled: StateFlow<Boolean> = _newAppAlertEnabled.asStateFlow()
+
+    private val _weeklySecurityCheckEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_WEEKLY_SECURITY_CHECK, true))
+    val weeklySecurityCheckEnabled: StateFlow<Boolean> = _weeklySecurityCheckEnabled.asStateFlow()
+
+    private val _lastSecurityCheckMs = MutableStateFlow(uiPrefs.getLong(KEY_LAST_SECURITY_CHECK_MS, 0L))
+    val lastSecurityCheckMs: StateFlow<Long> = _lastSecurityCheckMs.asStateFlow()
+
+    // Strict Auto-Call & Allowlist safety preferences (ALL default OFF / empty)
+    private val _autoCallAnswerEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_AUTO_CALL_ANSWER, false))
+    val autoCallAnswerEnabled: StateFlow<Boolean> = _autoCallAnswerEnabled.asStateFlow()
+
+    private val _allowedAutoContacts = MutableStateFlow(
+        (uiPrefs.getStringSet(KEY_ALLOWED_AUTO_CONTACTS, emptySet()) ?: emptySet()).toSet()
+    )
+    val allowedAutoContacts: StateFlow<Set<String>> = _allowedAutoContacts.asStateFlow()
+
+    private val _callAudioProbeStatus = MutableStateFlow(
+        uiPrefs.getString(KEY_CALL_AUDIO_PROBE_STATUS, com.jarvis.assistant.automation.CallAudioProbe.STATUS_UNTESTED)
+            ?: com.jarvis.assistant.automation.CallAudioProbe.STATUS_UNTESTED
+    )
+    val callAudioProbeStatus: StateFlow<String> = _callAudioProbeStatus.asStateFlow()
+
+    private val _callAudioProbeNote = MutableStateFlow(uiPrefs.getString(KEY_CALL_AUDIO_PROBE_NOTE, "") ?: "")
+    val callAudioProbeNote: StateFlow<String> = _callAudioProbeNote.asStateFlow()
+
+    private val disclosedChatKeys: MutableSet<String> =
+        (uiPrefs.getStringSet(KEY_DISCLOSED_CHATS, emptySet()) ?: emptySet()).toMutableSet()
+
     init {
         BlockedApps.setCustomBlockedPackages(_customBlockedPackages.value)
     }
@@ -275,6 +340,193 @@ class JarvisPreferences(context: Context) {
         _githubRepo.value = cleaned
     }
 
+    fun setScreenVisionEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_SCREEN_VISION, enabled) }
+        _screenVisionEnabled.value = enabled
+    }
+
+    fun addKeepReplyingContact(rawName: String, note: String? = null) {
+        val cleaned = rawName.trim().take(60)
+        if (cleaned.isEmpty()) return
+        val next = _keepReplyingContacts.value.filterNot { it.equals(cleaned, ignoreCase = true) }.toMutableSet()
+        next.add(cleaned)
+        uiPrefs.edit { putStringSet(KEY_KEEP_REPLYING_CONTACTS, next) }
+        _keepReplyingContacts.value = next.toSet()
+        if (!note.isNullOrBlank()) {
+            setKeepReplyingNote(note)
+        }
+    }
+
+    fun removeKeepReplyingContact(rawName: String) {
+        val cleaned = rawName.trim()
+        val next = _keepReplyingContacts.value.filterNot { it.equals(cleaned, ignoreCase = true) }.toSet()
+        uiPrefs.edit { putStringSet(KEY_KEEP_REPLYING_CONTACTS, next) }
+        _keepReplyingContacts.value = next
+    }
+
+    fun clearKeepReplyingContacts() {
+        uiPrefs.edit { putStringSet(KEY_KEEP_REPLYING_CONTACTS, emptySet()) }
+        _keepReplyingContacts.value = emptySet()
+    }
+
+    fun setKeepReplyingNote(note: String) {
+        val cleaned = note.trim().take(200)
+        uiPrefs.edit { putString(KEY_KEEP_REPLYING_NOTE, cleaned) }
+        _keepReplyingNote.value = cleaned
+    }
+
+    fun setReplyStyle(style: String) {
+        val normalized = when (style.trim().lowercase()) {
+            STYLE_CONCISE, STYLE_PROFESSIONAL -> style.trim().lowercase()
+            else -> STYLE_FRIENDLY
+        }
+        uiPrefs.edit { putString(KEY_REPLY_STYLE, normalized) }
+        _replyStyle.value = normalized
+    }
+
+    fun setConversationHistoryEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_CONV_HISTORY_ENABLED, enabled) }
+        _conversationHistoryEnabled.value = enabled
+    }
+
+    fun setWakeSensitivity(level: String) {
+        val normalized = when (level.trim().lowercase()) {
+            SENS_LOW, SENS_HIGH -> level.trim().lowercase()
+            else -> SENS_NORMAL
+        }
+        uiPrefs.edit { putString(KEY_WAKE_SENSITIVITY, normalized) }
+        _wakeSensitivity.value = normalized
+    }
+
+    fun setBatterySaverMode(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_BATTERY_SAVER, enabled) }
+        _batterySaverMode.value = enabled
+    }
+
+    private fun todayStamp(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    private fun loadTodayApiCount(): Int {
+        val savedDay = uiPrefs.getString(KEY_API_CALLS_DAY, "")
+        return if (savedDay == todayStamp()) uiPrefs.getInt(KEY_API_CALLS_TODAY, 0) else 0
+    }
+
+    fun recordApiCall() {
+        val today = todayStamp()
+        val prevDay = uiPrefs.getString(KEY_API_CALLS_DAY, "")
+        val nextToday = if (prevDay == today) uiPrefs.getInt(KEY_API_CALLS_TODAY, 0) + 1 else 1
+        val nextTotal = uiPrefs.getInt(KEY_API_CALLS_TOTAL, 0) + 1
+        uiPrefs.edit {
+            putString(KEY_API_CALLS_DAY, today)
+            putInt(KEY_API_CALLS_TODAY, nextToday)
+            putInt(KEY_API_CALLS_TOTAL, nextTotal)
+        }
+        _apiCallsToday.value = nextToday
+        _apiCallsTotal.value = nextTotal
+    }
+
+    fun resetApiCounters() {
+        uiPrefs.edit {
+            putString(KEY_API_CALLS_DAY, todayStamp())
+            putInt(KEY_API_CALLS_TODAY, 0)
+            putInt(KEY_API_CALLS_TOTAL, 0)
+        }
+        _apiCallsToday.value = 0
+        _apiCallsTotal.value = 0
+    }
+
+    fun getVirusTotalApiKey(): String = securePrefs.getString(KEY_VT_API_KEY, "")?.trim() ?: ""
+
+    fun setVirusTotalApiKey(rawKey: String) {
+        val cleaned = rawKey.trim()
+        securePrefs.edit { putString(KEY_VT_API_KEY, cleaned) }
+        _hasVirusTotalKey.value = cleaned.isNotBlank()
+        _maskedVirusTotalKey.value = formatMaskedKey(cleaned)
+    }
+
+    fun clearVirusTotalApiKey() {
+        securePrefs.edit { remove(KEY_VT_API_KEY) }
+        _hasVirusTotalKey.value = false
+        _maskedVirusTotalKey.value = "not set"
+    }
+
+    fun setNewAppAlertEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_NEW_APP_ALERT, enabled) }
+        _newAppAlertEnabled.value = enabled
+    }
+
+    fun setWeeklySecurityCheckEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_WEEKLY_SECURITY_CHECK, enabled) }
+        _weeklySecurityCheckEnabled.value = enabled
+    }
+
+    fun setLastSecurityCheckMs(timestampMs: Long) {
+        uiPrefs.edit { putLong(KEY_LAST_SECURITY_CHECK_MS, timestampMs) }
+        _lastSecurityCheckMs.value = timestampMs
+    }
+
+    fun setAutoCallAnswerEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_AUTO_CALL_ANSWER, enabled) }
+        _autoCallAnswerEnabled.value = enabled
+    }
+
+    fun addAllowedAutoContact(rawNameOrNumber: String) {
+        val cleaned = rawNameOrNumber.trim().take(60)
+        if (cleaned.isEmpty()) return
+        val next = _allowedAutoContacts.value.filterNot { it.equals(cleaned, ignoreCase = true) }.toMutableSet()
+        next.add(cleaned)
+        uiPrefs.edit { putStringSet(KEY_ALLOWED_AUTO_CONTACTS, next) }
+        _allowedAutoContacts.value = next.toSet()
+    }
+
+    fun removeAllowedAutoContact(rawNameOrNumber: String) {
+        val cleaned = rawNameOrNumber.trim()
+        val next = _allowedAutoContacts.value.filterNot { it.equals(cleaned, ignoreCase = true) }.toSet()
+        uiPrefs.edit { putStringSet(KEY_ALLOWED_AUTO_CONTACTS, next) }
+        _allowedAutoContacts.value = next
+    }
+
+    fun isContactAllowed(senderName: String, phoneNumber: String? = null): Boolean {
+        val allowed = _allowedAutoContacts.value
+        if (allowed.isEmpty()) return false // Never match anyone when allowlist is empty
+        val nameLower = senderName.trim().lowercase()
+        val digits = phoneNumber?.filter { it.isDigit() }.orEmpty()
+        return allowed.any { entry ->
+            val e = entry.trim().lowercase()
+            val eDigits = entry.filter { it.isDigit() }
+            (e.isNotEmpty() && nameLower.isNotEmpty() && (nameLower.contains(e) || e.contains(nameLower))) ||
+                (eDigits.length >= 6 && digits.isNotEmpty() && (digits.endsWith(eDigits.takeLast(8)) || eDigits.endsWith(digits.takeLast(8))))
+        }
+    }
+
+    fun setCallAudioProbeResult(status: String, note: String) {
+        uiPrefs.edit {
+            putString(KEY_CALL_AUDIO_PROBE_STATUS, status)
+            putString(KEY_CALL_AUDIO_PROBE_NOTE, note.take(400))
+        }
+        _callAudioProbeStatus.value = status
+        _callAudioProbeNote.value = note.take(400)
+    }
+
+    fun hasDisclosedAiInChat(senderKey: String): Boolean {
+        return synchronized(disclosedChatKeys) { senderKey in disclosedChatKeys }
+    }
+
+    fun markAiDisclosedInChat(senderKey: String) {
+        synchronized(disclosedChatKeys) {
+            if (disclosedChatKeys.add(senderKey)) {
+                uiPrefs.edit { putStringSet(KEY_DISCLOSED_CHATS, disclosedChatKeys.toSet()) }
+            }
+        }
+    }
+
+    fun disableAllAutoModes() {
+        setBusyModeEnabled(false)
+        setAutoReplyEnabled(false)
+        setAutoCallAnswerEnabled(false)
+        clearKeepReplyingContacts()
+    }
+
     fun wasBatteryPromptShown(): Boolean = uiPrefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)
 
     fun markBatteryPromptShown() {
@@ -345,8 +597,35 @@ class JarvisPreferences(context: Context) {
         private const val KEY_FLOATING_ORB = "floating_orb_enabled"
         private const val KEY_DEFAULT_CITY = "default_city"
         private const val KEY_GITHUB_REPO = "github_repo"
+        private const val KEY_SCREEN_VISION = "screen_vision_enabled"
+        private const val KEY_KEEP_REPLYING_CONTACTS = "keep_replying_contacts"
+        private const val KEY_KEEP_REPLYING_NOTE = "keep_replying_note"
+        private const val KEY_REPLY_STYLE = "reply_style"
+        private const val KEY_CONV_HISTORY_ENABLED = "conversation_history_enabled"
+        private const val KEY_WAKE_SENSITIVITY = "wake_sensitivity"
+        private const val KEY_BATTERY_SAVER = "battery_saver_mode"
+        private const val KEY_API_CALLS_DAY = "api_calls_day"
+        private const val KEY_API_CALLS_TODAY = "api_calls_today"
+        private const val KEY_API_CALLS_TOTAL = "api_calls_total"
+        private const val KEY_VT_API_KEY = "virustotal_api_key"
+        private const val KEY_NEW_APP_ALERT = "new_app_alert_enabled"
+        private const val KEY_WEEKLY_SECURITY_CHECK = "weekly_security_check_enabled"
+        private const val KEY_LAST_SECURITY_CHECK_MS = "last_security_check_ms"
+        private const val KEY_AUTO_CALL_ANSWER = "auto_call_answer_enabled"
+        private const val KEY_ALLOWED_AUTO_CONTACTS = "allowed_auto_contacts"
+        private const val KEY_CALL_AUDIO_PROBE_STATUS = "call_audio_probe_status"
+        private const val KEY_CALL_AUDIO_PROBE_NOTE = "call_audio_probe_note"
+        private const val KEY_DISCLOSED_CHATS = "disclosed_ai_chats"
 
-        const val DEFAULT_REPLY_TEMPLATE = "এখন একটু ব্যস্ত আছি, ফ্রি হয়ে রিপ্লাই দিচ্ছি।"
-        const val DEFAULT_BUSY_CALL_MESSAGE = "আমি এখন ব্যস্ত আছি, একটু পরে কল দিচ্ছি।"
+        const val STYLE_FRIENDLY = "friendly"
+        const val STYLE_CONCISE = "concise"
+        const val STYLE_PROFESSIONAL = "professional"
+
+        const val SENS_LOW = "low"
+        const val SENS_NORMAL = "normal"
+        const val SENS_HIGH = "high"
+
+        const val DEFAULT_REPLY_TEMPLATE = "আমি Jarvis, রিদয়ের AI সহকারী। তিনি এখন ব্যস্ত আছেন, ফ্রি হয়ে উত্তর দেবেন।"
+        const val DEFAULT_BUSY_CALL_MESSAGE = "আমি Jarvis, রিদয়ের AI সহকারী। তিনি এখন ব্যস্ত।"
     }
 }

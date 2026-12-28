@@ -84,6 +84,10 @@ fun AutomationScreen(
     vipContacts: String,
     allowRepeatCalls: Boolean,
     announceNotifications: Boolean,
+    keepReplyingContacts: Set<String>,
+    keepReplyingNote: String,
+    onAddKeepReplying: (String, String?) -> Unit,
+    onRemoveKeepReplying: (String) -> Unit,
     onToggleFloatingOrb: (Boolean) -> Unit,
     onSaveVipContacts: (String) -> Unit,
     onToggleRepeatCalls: (Boolean) -> Unit,
@@ -101,7 +105,16 @@ fun AutomationScreen(
     onDeleteSmsTemplate: (String) -> Unit,
     onClearEvents: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    autoCallAnswerEnabled: Boolean = false,
+    allowedAutoContacts: Set<String> = emptySet(),
+    callAudioProbeStatus: String = "untested",
+    callAudioProbeNote: String = "",
+    onKillAllAuto: () -> Unit = {},
+    onToggleAutoCallAnswer: (Boolean) -> Unit = {},
+    onAddAllowedContact: (String) -> Unit = {},
+    onRemoveAllowedContact: (String) -> Unit = {},
+    onSaveProbeResult: (String, String) -> Unit = { _, _ -> }
 ) {
     BackHandler(onBack = onBack)
     val palette = LocalJarvisPalette.current
@@ -170,6 +183,20 @@ fun AutomationScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
 
+        AutoCallSafetySection(
+            copy = copy,
+            anyAutoActive = busyMode || autoReplyEnabled || autoCallAnswerEnabled || keepReplyingContacts.isNotEmpty(),
+            autoCallAnswerEnabled = autoCallAnswerEnabled,
+            allowedContacts = allowedAutoContacts,
+            probeStatus = callAudioProbeStatus,
+            probeNote = callAudioProbeNote,
+            onKillAllAuto = onKillAllAuto,
+            onToggleAutoCallAnswer = onToggleAutoCallAnswer,
+            onAddAllowedContact = onAddAllowedContact,
+            onRemoveAllowedContact = onRemoveAllowedContact,
+            onSaveProbeResult = onSaveProbeResult
+        )
+
         // Time-Window Schedules (e.g. 08:00 – 13:00 auto-handle calls & messages)
         ScheduleSectionCard(
             copy = copy,
@@ -189,6 +216,10 @@ fun AutomationScreen(
             allowRepeatCalls = allowRepeatCalls,
             announceNotifications = announceNotifications,
             events = events,
+            keepReplyingContacts = keepReplyingContacts,
+            keepReplyingNote = keepReplyingNote,
+            onAddKeepReplying = onAddKeepReplying,
+            onRemoveKeepReplying = onRemoveKeepReplying,
             onToggleFloatingOrb = onToggleFloatingOrb,
             onSaveVipContacts = onSaveVipContacts,
             onToggleRepeatCalls = onToggleRepeatCalls,
@@ -300,7 +331,7 @@ fun AutomationScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = if (copy.isBn) "কোন অ্যাপে কাজ করবে (প্রতি প্রেরকে ৩ মিনিট কুলডাউন):" else "Active apps (3-min cooldown per sender):",
+                text = if (copy.isBn) "কোন অ্যাপে কাজ করবে (প্রতি প্রেরকে মিনিটে ১টি রিপ্লাই):" else "Active apps (max 1 reply/min per sender):",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.secondary
             )

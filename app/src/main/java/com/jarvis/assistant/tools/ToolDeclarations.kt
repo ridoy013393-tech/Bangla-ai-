@@ -13,7 +13,25 @@ object ToolDeclarations {
         val declarations = JsonArray().apply {
             // Core screen tools
             add(fn("inspect_screen", "Read the current screen elements and foreground app."))
-            add(fn("take_screenshot", "Capture a visual screenshot of the current screen on Android 11+ when text labels are not enough (e.g. unlabeled icons, maps, charts). Blocked on sensitive apps."))
+            add(
+                fn(
+                    "take_screenshot",
+                    "Capture the current screen. Set save_to_gallery=true when the user asks to take/save a screenshot to their phone gallery (Android 9+). Otherwise sends the screenshot privately for visual inspection (Android 11+). Blocked on sensitive/password apps.",
+                    props = mapOf(
+                        "save_to_gallery" to prop("BOOLEAN", "True to capture and save a real screenshot to the phone's Screenshots gallery")
+                    )
+                )
+            )
+            add(
+                fn(
+                    "set_screen_vision",
+                    "Turn continuous full-screen live vision on or off so Jarvis can see the entire screen in real time during this call (automatically skips banking/password screens).",
+                    props = mapOf(
+                        "on" to prop("BOOLEAN", "True to watch the screen live, false to stop watching")
+                    ),
+                    required = listOf("on")
+                )
+            )
             add(
                 fn(
                     "tap",
@@ -224,6 +242,18 @@ object ToolDeclarations {
                     required = listOf("recipient", "message")
                 )
             )
+            add(
+                fn(
+                    "draft_whatsapp",
+                    "Open WhatsApp with a pre-filled message draft to a contact or phone number. Always confirm recipient and text with the user first.",
+                    props = mapOf(
+                        "recipient" to prop("STRING", "Contact name or phone number (with country code if available)"),
+                        "message" to prop("STRING", "Message text to draft"),
+                        "user_confirmed" to prop("BOOLEAN", "True only after explicit user confirmation")
+                    ),
+                    required = listOf("recipient", "message")
+                )
+            )
 
             // Notifications
             add(
@@ -292,6 +322,49 @@ object ToolDeclarations {
                     required = listOf("id")
                 )
             )
+            add(
+                fn(
+                    "add_todo",
+                    "Add a task to the user's to-do list.",
+                    props = mapOf("text" to prop("STRING", "Task description")),
+                    required = listOf("text")
+                )
+            )
+            add(fn("list_todos", "List tasks on the user's to-do list."))
+            add(
+                fn(
+                    "toggle_todo",
+                    "Mark a to-do task done or undone by id or matching text.",
+                    props = mapOf("target" to prop("STRING", "Task id or text")),
+                    required = listOf("target")
+                )
+            )
+            add(
+                fn(
+                    "delete_todo",
+                    "Delete a to-do task by id or exact text.",
+                    props = mapOf("target" to prop("STRING", "Task id or text")),
+                    required = listOf("target")
+                )
+            )
+            add(
+                fn(
+                    "add_shopping_item",
+                    "Add an item to the user's shopping list.",
+                    props = mapOf("name" to prop("STRING", "Item name")),
+                    required = listOf("name")
+                )
+            )
+            add(fn("list_shopping_items", "List items on the shopping list."))
+            add(
+                fn(
+                    "remove_shopping_item",
+                    "Remove an item from the shopping list by id or name.",
+                    props = mapOf("target" to prop("STRING", "Item id or name")),
+                    required = listOf("target")
+                )
+            )
+            add(fn("get_morning_briefing", "Fetch today's morning briefing: live weather, upcoming calendar events, open to-do tasks, active reminders, and missed calls."))
             add(fn("read_clipboard", "Read the current text from the clipboard."))
             add(
                 fn(
@@ -339,6 +412,19 @@ object ToolDeclarations {
                     required = listOf("on")
                 )
             )
+            add(
+                fn(
+                    "keep_replying_to",
+                    "Start or stop continuous contextual AI auto-replies for a specific contact (e.g. 'keep replying to Rahul' / 'রাহুলকে রিপ্লাই দিতে থাকো'). Works across WhatsApp, Messenger, imo, Telegram, SMS even if global auto-reply is off.",
+                    props = mapOf(
+                        "sender" to prop("STRING", "Contact/sender name to keep replying to"),
+                        "on" to prop("BOOLEAN", "True to start continuous replying, false to stop"),
+                        "note" to prop("STRING", "Optional persona or topic instruction (e.g. 'be polite, tell them I am traveling')")
+                    ),
+                    required = listOf("sender", "on")
+                )
+            )
+            add(fn("list_active_chats", "List contacts that currently have continuous auto-reply turned on."))
             add(fn("list_routines", "List saved voice routines."))
             add(
                 fn(
@@ -493,6 +579,31 @@ object ToolDeclarations {
                     required = listOf("query")
                 )
             )
+
+            // Security & audit tools
+            add(fn("run_security_check", "Check phone security posture: screen lock, security patch date, USB debugging, developer options, and basic root signs."))
+            add(fn("get_spy_risk_report", "List apps with accessibility, device admin, or notification access and explain why each access can be risky."))
+            add(fn("audit_sideloaded_apps", "Flag sideloaded apps that request SMS, mic, camera, or overlay permissions. Always refer to them as 'risky', never 'virus'."))
+            add(
+                fn(
+                    "check_app_virustotal_hash",
+                    "Check an app's APK SHA-256 hash against VirusTotal using the user's own API key. Sends only the hash, never the APK file.",
+                    props = mapOf("package_name" to prop("STRING", "Android package name to check")),
+                    required = listOf("package_name")
+                )
+            )
+            add(
+                fn(
+                    "uninstall_app",
+                    "Open Android's uninstall confirmation dialog for a risky app ONLY after the user explicitly agrees.",
+                    props = mapOf(
+                        "package_name" to prop("STRING", "Android package name to uninstall"),
+                        "user_confirmed" to prop("BOOLEAN", "True only after explicit user agreement")
+                    ),
+                    required = listOf("package_name")
+                )
+            )
+            add(fn("open_play_protect", "Open Google Play Protect so the user can run a full scan."))
 
             // Meta tools
             add(

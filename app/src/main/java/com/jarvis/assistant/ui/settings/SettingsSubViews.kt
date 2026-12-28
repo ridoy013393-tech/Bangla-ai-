@@ -85,8 +85,10 @@ fun LanguageAndNameView(
     uiLanguage: String,
     replyLanguage: String,
     userName: String,
+    replyStyle: String = "friendly",
     onSetUiLanguage: (String) -> Unit,
     onSetReplyLanguage: (String) -> Unit,
+    onSetReplyStyle: (String) -> Unit = {},
     onSaveUserName: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -120,6 +122,15 @@ fun LanguageAndNameView(
             OptionChip(copy.langAuto, replyLanguage == "auto") { onSetReplyLanguage("auto") }
             OptionChip(copy.langBn, replyLanguage == "bn") { onSetReplyLanguage("bn") }
             OptionChip(copy.langEn, replyLanguage == "en") { onSetReplyLanguage("en") }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        Text(if (copy.isBn) "উত্তরের ধরন" else "reply style", style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OptionChip(if (copy.isBn) "বন্ধুত্বপূর্ণ" else "friendly", replyStyle == "friendly") { onSetReplyStyle("friendly") }
+            OptionChip(if (copy.isBn) "সংক্ষিপ্ত" else "concise", replyStyle == "concise") { onSetReplyStyle("concise") }
+            OptionChip(if (copy.isBn) "প্রফেশনাল" else "pro", replyStyle == "professional") { onSetReplyStyle("professional") }
         }
 
         Spacer(modifier = Modifier.height(28.dp))

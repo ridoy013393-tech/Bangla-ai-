@@ -31,6 +31,15 @@ class WakeWordEngine(
     private var audioRecord: AudioRecord? = null
     @Volatile
     private var workerThread: Thread? = null
+    @Volatile
+    private var sensitivityLevel: String = "normal"
+    @Volatile
+    private var batterySaverEnabled: Boolean = false
+
+    fun configure(sensitivity: String, batterySaver: Boolean) {
+        sensitivityLevel = sensitivity.lowercase()
+        batterySaverEnabled = batterySaver
+    }
 
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return true
@@ -83,6 +92,20 @@ class WakeWordEngine(
                     -1
                 }
                 if (read <= 0) continue
+
+                // Skip silent chunks based on sensitivity to reduce CPU/battery and false triggers
+                val rms = computeRms16(buffer, read)
+                val threshold = when (sensitivityLevel) {
+                    "low" -> 620.0
+                    "high" -> 160.0
+                    else -> 320.0
+                }
+                if (rms < threshold) {
+                    if (batterySaverEnabled) {
+                        try { Thread.sleep(45L) } catch (_: InterruptedException) { break }
+                    }
+                    continue
+                }
 
                 val accepted = try {
                     rec.acceptWaveForm(buffer, read)
@@ -156,6 +179,21 @@ class WakeWordEngine(
         } catch (_: Exception) {
             ""
         }
+    }
+
+    private fun computeRms16(buffer: ByteArray, length: Int): Double {
+        var sum = 0.0
+        val samples = length / 2
+        if (samples == 0) return 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = buffer[i].toInt() and 0xFF
+            val hi = buffer[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort().toDouble()
+            sum += sample * sample
+            i += 2
+        }
+        return kotlin.math.sqrt(sum / samples)
     }
 
     @SuppressLint("MissingPermission")

@@ -72,6 +72,12 @@ fun SettingsScreen(
     darkTheme: Boolean,
     customBlockedPackages: Set<String>,
     githubRepo: String = "",
+    replyStyle: String = "friendly",
+    wakeSensitivity: String = "normal",
+    batterySaverMode: Boolean = false,
+    conversationHistoryEnabled: Boolean = false,
+    apiCallsToday: Int = 0,
+    apiCallsTotal: Int = 0,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSelectVoice: (String) -> Unit,
@@ -79,8 +85,13 @@ fun SettingsScreen(
     onStopPreview: () -> Unit,
     onSetUiLanguage: (String) -> Unit,
     onSetReplyLanguage: (String) -> Unit,
+    onSetReplyStyle: (String) -> Unit = {},
     onSaveUserName: (String) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onCycleWakeSensitivity: () -> Unit = {},
+    onToggleBatterySaver: (Boolean) -> Unit = {},
+    onToggleConversationHistory: (Boolean) -> Unit = {},
+    onResetApiCounters: () -> Unit = {},
     onToggleBootAutoStart: (Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onToggleBlockedPackage: (String) -> Unit,
@@ -133,8 +144,10 @@ fun SettingsScreen(
                 uiLanguage = uiLanguage,
                 replyLanguage = replyLanguage,
                 userName = userName,
+                replyStyle = replyStyle,
                 onSetUiLanguage = onSetUiLanguage,
                 onSetReplyLanguage = onSetReplyLanguage,
+                onSetReplyStyle = onSetReplyStyle,
                 onSaveUserName = onSaveUserName,
                 onBack = { route = SettingsRoute.MAIN }
             )
@@ -180,6 +193,27 @@ fun SettingsScreen(
                     accessibilityEnabled = accessibilityEnabled,
                     notificationAccessEnabled = notificationAccessEnabled,
                     blockedCount = customBlockedPackages.size,
+                    wakeSensitivity = wakeSensitivity,
+                    batterySaverMode = batterySaverMode,
+                    conversationHistoryEnabled = conversationHistoryEnabled,
+                    apiCallsToday = apiCallsToday,
+                    apiCallsTotal = apiCallsTotal,
+                    onCycleWakeSensitivity = onCycleWakeSensitivity,
+                    onToggleBatterySaver = onToggleBatterySaver,
+                    onToggleConversationHistory = onToggleConversationHistory,
+                    onResetApiCounters = onResetApiCounters,
+                    onOpenDefaultAssistant = {
+                        try {
+                            context.startActivity(
+                                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Exception) {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) {}
+                        }
+                    },
                     onOpenApiKey = { route = SettingsRoute.API_KEY },
                     onOpenVoice = { route = SettingsRoute.VOICE },
                     onOpenLanguage = { route = SettingsRoute.LANGUAGE },
@@ -219,6 +253,16 @@ private fun SettingsMainContent(
     accessibilityEnabled: Boolean,
     notificationAccessEnabled: Boolean,
     blockedCount: Int,
+    wakeSensitivity: String,
+    batterySaverMode: Boolean,
+    conversationHistoryEnabled: Boolean,
+    apiCallsToday: Int,
+    apiCallsTotal: Int,
+    onCycleWakeSensitivity: () -> Unit,
+    onToggleBatterySaver: (Boolean) -> Unit,
+    onToggleConversationHistory: (Boolean) -> Unit,
+    onResetApiCounters: () -> Unit,
+    onOpenDefaultAssistant: () -> Unit,
     onOpenApiKey: () -> Unit,
     onOpenVoice: () -> Unit,
     onOpenLanguage: () -> Unit,
@@ -285,11 +329,44 @@ private fun SettingsMainContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Group 2: Always-on Background
+        // Group 2: Always-on Background & Privacy
         SettingsGroupCard {
             SettingsSwitchRow(copy.rowWakeWord, wakeWordEnabled, "wake_word_switch", onToggleWakeWord)
             HorizontalDivider(color = palette.divider)
+            val sensLabel = when (wakeSensitivity) {
+                "low" -> if (copy.isBn) "কম" else "low"
+                "high" -> if (copy.isBn) "বেশি" else "high"
+                else -> if (copy.isBn) "স্বাভাবিক" else "normal"
+            }
+            SettingsValueRow(
+                if (copy.isBn) "ওয়েক-ওয়ার্ড সেনসিটিভিটি" else "wake sensitivity",
+                sensLabel,
+                "row_wake_sensitivity",
+                onCycleWakeSensitivity
+            )
+            HorizontalDivider(color = palette.divider)
+            SettingsSwitchRow(
+                if (copy.isBn) "ব্যাটারি সেভার (মাইক)" else "wake battery saver",
+                batterySaverMode,
+                "battery_saver_switch",
+                onToggleBatterySaver
+            )
+            HorizontalDivider(color = palette.divider)
             SettingsSwitchRow(copy.rowBootStart, bootAutoStart, "boot_start_switch", onToggleBootAutoStart)
+            HorizontalDivider(color = palette.divider)
+            SettingsSwitchRow(
+                if (copy.isBn) "চ্যাট হিস্ট্রি সেভ (বন্ধ থাকে)" else "save chat history",
+                conversationHistoryEnabled,
+                "conv_history_switch",
+                onToggleConversationHistory
+            )
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(
+                if (copy.isBn) "API ব্যবহার (আজ / মোট)" else "api usage (today / total)",
+                "$apiCallsToday / $apiCallsTotal",
+                "row_api_usage",
+                onResetApiCounters
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -313,6 +390,13 @@ private fun SettingsMainContent(
             SettingsValueRow(copy.rowSystemPerms, ">", "row_system_perms", onOpenPermissions)
             HorizontalDivider(color = palette.divider)
             SettingsValueRow(copy.rowBlocklist, blockedCount.toString(), "row_blocklist", onOpenBlocklist)
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(
+                if (copy.isBn) "ডিফল্ট অ্যাসিস্ট্যান্ট বানান" else "default assistant",
+                ">",
+                "row_default_assistant",
+                onOpenDefaultAssistant
+            )
             HorizontalDivider(color = palette.divider)
             SettingsValueRow(
                 if (copy.isBn) "অ্যাপ আপডেট" else "app updates",

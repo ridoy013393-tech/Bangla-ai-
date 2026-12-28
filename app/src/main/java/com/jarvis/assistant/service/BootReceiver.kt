@@ -24,6 +24,10 @@ class BootReceiver : BroadcastReceiver() {
             ) {
                 controller.syncWakeWordService()
             }
+            WeeklySecurityScheduler.sync(
+                context,
+                controller.prefs.weeklySecurityCheckEnabled.value
+            )
         } catch (_: Exception) {
             // Android 14+ may restrict background microphone FGS starts on cold boot; user can tap tile/app
         }

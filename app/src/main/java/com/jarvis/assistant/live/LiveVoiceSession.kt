@@ -10,6 +10,7 @@ import com.jarvis.assistant.data.JarvisLocalStore
 import com.jarvis.assistant.data.JarvisPreferences
 import com.jarvis.assistant.data.JarvisProStore
 import com.jarvis.assistant.data.OrbState
+import com.jarvis.assistant.service.JarvisAccessibilityService
 import com.jarvis.assistant.tools.ToolDispatcher
 import com.jarvis.assistant.tools.ToolLogEntry
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,7 @@ class LiveVoiceSession(
     private val prefs: JarvisPreferences,
     localStore: JarvisLocalStore,
     private val proStore: JarvisProStore = JarvisProStore(context),
+    private val tasksChatStore: com.jarvis.assistant.data.JarvisTasksAndChatStore = com.jarvis.assistant.data.JarvisTasksAndChatStore(context),
     private val onState: (OrbState) -> Unit,
     private val onAudioLevel: (Float) -> Unit,
     private val onTransientError: (String) -> Unit,
@@ -52,6 +54,12 @@ class LiveVoiceSession(
     @Volatile
     private var silenceJob: Job? = null
     @Volatile
+    private var screenVisionJob: Job? = null
+    @Volatile
+    private var pendingImagePrompt: Pair<ByteArray, String>? = null
+    @Volatile
+    private var pendingTextPrompt: String? = null
+    @Volatile
     private var lastActivityMs: Long = 0L
     @Volatile
     private var reconnectAttempts = 0
@@ -59,6 +67,8 @@ class LiveVoiceSession(
     private var isSpeakingNow = false
     @Volatile
     private var nextVoiceName: String? = null
+    @Volatile
+    private var lastResumeHandle: String? = null
 
     val toolDispatcher = ToolDispatcher(
         context = context,
@@ -72,16 +82,68 @@ class LiveVoiceSession(
         onScreenshotCaptured = { jpeg ->
             client?.sendImageFrame(jpeg)
         },
+        onScreenVisionChanged = { _ ->
+            refreshScreenVisionLoop()
+        },
         prefs = prefs,
-        proStore = proStore
+        proStore = proStore,
+        tasksChatStore = tasksChatStore
     )
 
+    fun sendTextPrompt(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        val c = client
+        if (active.get() && c != null && c.isSetupReady()) {
+            lastActivityMs = System.currentTimeMillis()
+            c.sendRealtimeText(cleaned)
+        } else {
+            pendingTextPrompt = cleaned
+        }
+    }
+
     fun sendImagePrompt(jpeg: ByteArray, prompt: String) {
-        if (!active.get()) return
+        if (!active.get()) {
+            pendingImagePrompt = jpeg to prompt
+            return
+        }
+        val c = client
+        if (c == null || !c.isSetupReady()) {
+            pendingImagePrompt = jpeg to prompt
+            return
+        }
         lastActivityMs = System.currentTimeMillis()
-        client?.sendImageFrame(jpeg)
+        c.sendImageFrame(jpeg)
         if (prompt.isNotBlank()) {
-            client?.sendRealtimeText(prompt)
+            c.sendRealtimeText(prompt)
+        }
+    }
+
+    fun refreshScreenVisionLoop() {
+        if (!active.get()) return
+        if (prefs.screenVisionEnabled.value) {
+            startScreenVisionLoop()
+        } else {
+            screenVisionJob?.cancel()
+            screenVisionJob = null
+        }
+    }
+
+    private fun startScreenVisionLoop() {
+        screenVisionJob?.cancel()
+        if (!prefs.screenVisionEnabled.value) return
+        screenVisionJob = scope.launch {
+            while (active.get() && prefs.screenVisionEnabled.value) {
+                val c = client
+                val svc = JarvisAccessibilityService.instance
+                if (c != null && c.isSetupReady() && svc != null) {
+                    val jpeg = svc.captureScreenshotJpeg(maxWidth = 576, quality = 55)
+                    if (jpeg != null && active.get() && c.isSetupReady()) {
+                        c.sendImageFrame(jpeg)
+                    }
+                }
+                delay(2500L)
+            }
         }
     }
 
@@ -152,6 +214,9 @@ class LiveVoiceSession(
     private fun openSocket(apiKey: String, voiceName: String) {
         if (!active.get()) return
         val oldClient = client
+        if (oldClient != null) {
+            oldClient.getResumptionHandle()?.let { lastResumeHandle = it }
+        }
         client = null
         oldClient?.close()
 
@@ -160,7 +225,8 @@ class LiveVoiceSession(
         val systemPrompt = PromptBuilder.build(
             userName = prefs.userName.value,
             language = prefs.language.value,
-            memoriesBlock = proStore.formatMemoriesForPrompt()
+            memoriesBlock = proStore.formatMemoriesForPrompt(),
+            replyStyle = prefs.replyStyle.value
         )
 
         liveClient.connect(
@@ -168,11 +234,29 @@ class LiveVoiceSession(
             voiceName = voiceName,
             systemInstruction = systemPrompt,
             includeTools = true,
+            resumeHandle = lastResumeHandle,
             listener = object : LiveSocketListener {
                 override fun onSetupComplete() {
                     reconnectAttempts = 0
                     lastActivityMs = System.currentTimeMillis()
+                    prefs.recordApiCall()
                     if (active.get() && !isSpeakingNow) onState(OrbState.LISTENING)
+                    val pending = pendingImagePrompt
+                    if (pending != null && active.get()) {
+                        pendingImagePrompt = null
+                        liveClient.sendImageFrame(pending.first)
+                        if (pending.second.isNotBlank()) {
+                            liveClient.sendRealtimeText(pending.second)
+                        }
+                    }
+                    val pendingText = pendingTextPrompt
+                    if (!pendingText.isNullOrBlank() && active.get()) {
+                        pendingTextPrompt = null
+                        liveClient.sendRealtimeText(pendingText)
+                    }
+                    if (prefs.screenVisionEnabled.value && active.get()) {
+                        startScreenVisionLoop()
+                    }
                 }
 
                 override fun onAudioChunk(pcm24k: ByteArray) {
@@ -214,6 +298,7 @@ class LiveVoiceSession(
                     scope.launch {
                         try {
                             val response = toolDispatcher.dispatch(name, args)
+                            tasksChatStore.recordChat("tool", "$name → ${if (response.get("ok")?.asBoolean == true) "ok" else "err"}", prefs.conversationHistoryEnabled.value)
                             onLogUpdated(toolDispatcher.getRecentLogs())
                             lastActivityMs = System.currentTimeMillis()
                             if (active.get()) {
@@ -236,7 +321,8 @@ class LiveVoiceSession(
                     if (transient && reconnectAttempts < JarvisConstants.MAX_RECONNECT_RETRIES) {
                         tryReconnectQuietly(message)
                     } else {
-                        onTransientError(message)
+                        val isBn = prefs.uiLanguage.value != "en"
+                        onTransientError(ErrorMessages.friendly(message, isBn))
                         stop()
                     }
                 }
@@ -291,6 +377,10 @@ class LiveVoiceSession(
         if (!active.compareAndSet(true, false)) return
         silenceJob?.cancel()
         silenceJob = null
+        screenVisionJob?.cancel()
+        screenVisionJob = null
+        pendingImagePrompt = null
+        pendingTextPrompt = null
 
         toolDispatcher.cancelCurrentTask()
         onTaskStatus(null)

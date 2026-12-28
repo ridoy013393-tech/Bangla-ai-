@@ -42,8 +42,11 @@ class GeminiLiveClient(
     private val closingByClient = AtomicBoolean(false)
     private val setupReady = AtomicBoolean(false)
     private val minimalFallbackUsed = AtomicBoolean(false)
+    @Volatile
+    private var lastResumptionHandle: String? = null
 
     fun isSetupReady(): Boolean = setupReady.get()
+    fun getResumptionHandle(): String? = lastResumptionHandle
 
     fun connect(
         apiKey: String,
@@ -51,7 +54,8 @@ class GeminiLiveClient(
         systemInstruction: String,
         includeTools: Boolean,
         listener: LiveSocketListener,
-        minimalSetup: Boolean = false
+        minimalSetup: Boolean = false,
+        resumeHandle: String? = null
     ) {
         closingByClient.set(false)
         setupReady.set(false)
@@ -67,7 +71,8 @@ class GeminiLiveClient(
                     voiceName = voiceName,
                     systemInstruction = systemInstruction,
                     includeTools = includeTools,
-                    minimalSetup = minimalSetup
+                    minimalSetup = minimalSetup,
+                    resumeHandle = resumeHandle
                 )
                 ws.send(gson.toJson(setup))
             }
@@ -234,6 +239,16 @@ class GeminiLiveClient(
             return
         }
 
+        if (root.has("sessionResumptionUpdate")) {
+            val upd = root.getAsJsonObject("sessionResumptionUpdate")
+            val newHandle = upd?.get("newHandle")?.asString
+            val resumable = upd?.get("resumable")?.asBoolean ?: true
+            if (resumable && !newHandle.isNullOrBlank()) {
+                lastResumptionHandle = newHandle
+            }
+            return
+        }
+
         if (root.has("goAway")) {
             listener.onGoAway()
             return
@@ -289,7 +304,8 @@ class GeminiLiveClient(
         voiceName: String,
         systemInstruction: String,
         includeTools: Boolean,
-        minimalSetup: Boolean
+        minimalSetup: Boolean,
+        resumeHandle: String? = null
     ): JsonObject {
         val prebuilt = JsonObject().apply { addProperty("voiceName", voiceName) }
         val voiceConfig = JsonObject().apply { add("prebuiltVoiceConfig", prebuilt) }
@@ -319,6 +335,13 @@ class GeminiLiveClient(
                     add("automaticActivityDetection", aad)
                 })
                 add("inputAudioTranscription", JsonObject())
+                val srObj = JsonObject().apply {
+                    if (!resumeHandle.isNullOrBlank()) addProperty("handle", resumeHandle)
+                }
+                add("sessionResumption", srObj)
+                add("contextWindowCompression", JsonObject().apply {
+                    add("slidingWindow", JsonObject())
+                })
             }
             if (includeTools) {
                 add("tools", ToolDeclarations.buildToolsArray())

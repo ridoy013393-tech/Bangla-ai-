@@ -42,6 +42,7 @@ class JarvisController(context: Context) {
     val prefs = JarvisPreferences(appContext)
     val localStore = JarvisLocalStore(appContext)
     val proStore = JarvisProStore(appContext)
+    val tasksChatStore = com.jarvis.assistant.data.JarvisTasksAndChatStore(appContext)
     val voicePreview = VoicePreviewPlayer()
 
     private val directTools = DirectTools(appContext)
@@ -69,6 +70,10 @@ class JarvisController(context: Context) {
 
     private var errorClearJob: Job? = null
     private var activeSession: LiveVoiceSession? = null
+    @Volatile
+    private var pendingVisionImage: Pair<ByteArray, String>? = null
+    @Volatile
+    private var pendingTextCommand: String? = null
 
     private val wakeEngine = WakeWordEngine(appContext) { _ ->
         onWakeWordHit()
@@ -112,6 +117,7 @@ class JarvisController(context: Context) {
                     prefs = prefs,
                     localStore = localStore,
                     proStore = proStore,
+                    tasksChatStore = tasksChatStore,
                     onState = { st -> _orbState.value = st },
                     onAudioLevel = { lvl -> _audioLevel.value = lvl },
                     onTransientError = { msg -> showTransientError(msg) },
@@ -130,6 +136,16 @@ class JarvisController(context: Context) {
                     }
                 )
                 activeSession = session
+                val pending = pendingVisionImage
+                pendingVisionImage = null
+                if (pending != null) {
+                    session.sendImagePrompt(pending.first, pending.second)
+                }
+                val pendingText = pendingTextCommand
+                pendingTextCommand = null
+                if (!pendingText.isNullOrBlank()) {
+                    session.sendTextPrompt(pendingText)
+                }
                 session.start(playChime = true)
             }
         }
@@ -222,15 +238,55 @@ class JarvisController(context: Context) {
 
     fun readDeviceHealth(): DeviceHealthSnapshot = systemProTools.readDeviceHealth()
 
+    fun setScreenVisionEnabled(enabled: Boolean) {
+        prefs.setScreenVisionEnabled(enabled)
+        activeSession?.refreshScreenVisionLoop()
+        recordExternalAction(if (enabled) "screen_vision:on" else "screen_vision:off", true)
+    }
+
+    fun sendTextCommand(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        val isBn = prefs.uiLanguage.value != "en"
+        tasksChatStore.recordChat("user", text, prefs.conversationHistoryEnabled.value)
+        // 1. Check offline instant commands first (works with zero internet!)
+        val offline = com.jarvis.assistant.tools.OfflineCommandRouter.tryHandle(appContext, text, isBn)
+        if (offline.handled) {
+            tasksChatStore.recordChat("jarvis", offline.message, prefs.conversationHistoryEnabled.value)
+            recordExternalAction("offline_cmd", true)
+            showTransientError(offline.message)
+            return
+        }
+        // 2. Otherwise send to active Gemini Live session (or start one with pending prompt)
+        scope.launch {
+            val active = activeSession
+            if (active?.isActive() == true) {
+                active.sendTextPrompt(text)
+            } else {
+                if (!prefs.hasApiKey.value) {
+                    showTransientError(if (isBn) "API কী নেই — অফলাইন কমান্ড (torch/alarm/timer/wifi) ব্যবহার করুন" else "No API key — offline commands still work")
+                    return@launch
+                }
+                pendingVisionImage = null
+                pendingTextCommand = text
+                startLiveSession()
+            }
+            recordExternalAction("text_cmd", true)
+        }
+    }
+
+    fun applyWakeWordConfig() {
+        wakeEngine.configure(prefs.wakeSensitivity.value, prefs.batterySaverMode.value)
+    }
+
     fun sendVisionImage(jpeg: ByteArray, prompt: String) {
         scope.launch {
             val active = activeSession
             if (active?.isActive() == true) {
                 active.sendImagePrompt(jpeg, prompt)
             } else {
+                pendingVisionImage = jpeg to prompt
                 startLiveSession()
-                delay(1600L)
-                activeSession?.sendImagePrompt(jpeg, prompt)
             }
             recordExternalAction("vision:photo", true)
         }
@@ -299,6 +355,7 @@ class JarvisController(context: Context) {
                 wakeEngine.stopSync()
                 return@withLock
             }
+            wakeEngine.configure(prefs.wakeSensitivity.value, prefs.batterySaverMode.value)
             wakeEngine.start()
         }
     }
