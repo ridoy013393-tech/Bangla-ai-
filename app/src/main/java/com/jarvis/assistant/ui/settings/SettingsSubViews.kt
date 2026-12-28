@@ -294,6 +294,21 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
         isGranted(context, Manifest.permission.READ_CALENDAR) &&
             isGranted(context, Manifest.permission.WRITE_CALENDAR)
     }
+    val cameraOk = remember(refreshTick) { isGranted(context, Manifest.permission.CAMERA) }
+    val callLogOk = remember(refreshTick) { isGranted(context, Manifest.permission.READ_CALL_LOG) }
+    val readSmsOk = remember(refreshTick) { isGranted(context, Manifest.permission.READ_SMS) }
+    val locationOk = remember(refreshTick) { isGranted(context, Manifest.permission.ACCESS_COARSE_LOCATION) }
+    val overlayOk = remember(refreshTick) { com.jarvis.assistant.service.FloatingOrbService.canDrawOverlays(context) }
+    val usageOk = remember(refreshTick) {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), context.packageName)
+        }
+        mode == android.app.AppOpsManager.MODE_ALLOWED
+    }
     val canWriteSettings = remember(refreshTick) { Settings.System.canWrite(context) }
     val dndGranted = remember(refreshTick) {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
@@ -401,6 +416,47 @@ fun SystemPermissionsView(copy: JarvisCopy, onBack: () -> Unit) {
                     Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
+            } catch (_: Exception) {
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "ক্যামেরা (Vision)" else "camera vision", cameraOk, copy) {
+            if (!cameraOk) singlePermLauncher.launch(Manifest.permission.CAMERA) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "কল লগ পড়া" else "read call log", callLogOk, copy) {
+            if (!callLogOk) singlePermLauncher.launch(Manifest.permission.READ_CALL_LOG) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "SMS ইনবক্স পড়া" else "read sms inbox", readSmsOk, copy) {
+            if (!readSmsOk) singlePermLauncher.launch(Manifest.permission.READ_SMS) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "লোকেশন (আবহাওয়া/নামাজ)" else "location (weather/prayer)", locationOk, copy) {
+            if (!locationOk) singlePermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) else openAppDetails(context)
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "ফ্লোটিং অর্ব (Overlay)" else "floating orb overlay", overlayOk, copy) {
+            try {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        "package:${context.packageName}".toUri()
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        PermRow(if (copy.isBn) "অ্যাপ ব্যবহারের সময় (Usage)" else "app usage stats", usageOk, copy) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (_: Exception) {
             }
         }

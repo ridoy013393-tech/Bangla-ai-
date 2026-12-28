@@ -31,6 +31,35 @@ data class JarvisAutomationEvent(
     val timestampMs: Long
 )
 
+data class JarvisSchedule(
+    val id: String,
+    val label: String,
+    val startHour: Int,
+    val startMinute: Int,
+    val endHour: Int,
+    val endMinute: Int,
+    val handleCalls: Boolean = true,
+    val handleMessages: Boolean = true,
+    val enableDnd: Boolean = false,
+    val customMessage: String = "",
+    val enabled: Boolean = true
+) {
+    fun isActiveAt(hour: Int, minute: Int): Boolean {
+        if (!enabled) return false
+        val nowMin = hour * 60 + minute
+        val startMin = startHour * 60 + startMinute
+        val endMin = endHour * 60 + endMinute
+        return if (startMin <= endMin) {
+            nowMin in startMin until endMin
+        } else {
+            // Overnight window (e.g. 22:00 -> 07:00)
+            nowMin >= startMin || nowMin < endMin
+        }
+    }
+
+    fun formatWindow(): String = "%02d:%02d – %02d:%02d".format(startHour, startMinute, endHour, endMinute)
+}
+
 /**
  * Persists quick notes and multi-step routines locally as JSON in private SharedPreferences.
  */
@@ -50,6 +79,9 @@ class JarvisLocalStore(context: Context) {
 
     private val _automationEvents = MutableStateFlow(loadAutomationEvents())
     val automationEvents: StateFlow<List<JarvisAutomationEvent>> = _automationEvents.asStateFlow()
+
+    private val _schedules = MutableStateFlow(loadSchedules())
+    val schedules: StateFlow<List<JarvisSchedule>> = _schedules.asStateFlow()
 
     fun addNote(text: String): JarvisNote {
         val cleaned = text.trim()
@@ -125,6 +157,55 @@ class JarvisLocalStore(context: Context) {
     fun clearAutomationEvents() {
         prefs.edit { remove(KEY_AUTOMATION_LOG) }
         _automationEvents.value = emptyList()
+    }
+
+    fun addSchedule(
+        label: String,
+        startHour: Int,
+        startMinute: Int,
+        endHour: Int,
+        endMinute: Int,
+        handleCalls: Boolean = true,
+        handleMessages: Boolean = true,
+        enableDnd: Boolean = false,
+        customMessage: String = ""
+    ): JarvisSchedule {
+        val schedule = JarvisSchedule(
+            id = UUID.randomUUID().toString().take(8),
+            label = label.trim().ifEmpty { "Scheduled Duty" }.take(40),
+            startHour = startHour.coerceIn(0, 23),
+            startMinute = startMinute.coerceIn(0, 59),
+            endHour = endHour.coerceIn(0, 23),
+            endMinute = endMinute.coerceIn(0, 59),
+            handleCalls = handleCalls,
+            handleMessages = handleMessages,
+            enableDnd = enableDnd,
+            customMessage = customMessage.trim().take(200),
+            enabled = true
+        )
+        val next = listOf(schedule) + _schedules.value
+        saveSchedules(next)
+        return schedule
+    }
+
+    fun toggleSchedule(id: String) {
+        val next = _schedules.value.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+        saveSchedules(next)
+    }
+
+    fun deleteSchedule(id: String): Boolean {
+        val before = _schedules.value
+        val next = before.filterNot { it.id == id }
+        if (next.size == before.size) return false
+        saveSchedules(next)
+        return true
+    }
+
+    fun findActiveScheduleNow(): JarvisSchedule? {
+        val cal = java.util.Calendar.getInstance()
+        val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val m = cal.get(java.util.Calendar.MINUTE)
+        return _schedules.value.firstOrNull { it.isActiveAt(h, m) }
     }
 
     private fun saveNotes(list: List<JarvisNote>) {
@@ -220,11 +301,27 @@ class JarvisLocalStore(context: Context) {
         }
     }
 
+    private fun saveSchedules(list: List<JarvisSchedule>) {
+        prefs.edit { putString(KEY_SCHEDULES, gson.toJson(list.take(20))) }
+        _schedules.value = list.take(20)
+    }
+
+    private fun loadSchedules(): List<JarvisSchedule> {
+        val raw = prefs.getString(KEY_SCHEDULES, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<JarvisSchedule>>() {}.type
+            gson.fromJson<List<JarvisSchedule>>(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "jarvis_local_store"
         private const val KEY_NOTES = "notes_json"
         private const val KEY_ROUTINES = "routines_json"
         private const val KEY_TEMPLATES = "sms_templates_json"
         private const val KEY_AUTOMATION_LOG = "automation_log_json"
+        private const val KEY_SCHEDULES = "schedules_json"
     }
 }

@@ -8,6 +8,7 @@ import com.jarvis.assistant.audio.MicRecorder
 import com.jarvis.assistant.audio.PcmPlayer
 import com.jarvis.assistant.data.JarvisLocalStore
 import com.jarvis.assistant.data.JarvisPreferences
+import com.jarvis.assistant.data.JarvisProStore
 import com.jarvis.assistant.data.OrbState
 import com.jarvis.assistant.tools.ToolDispatcher
 import com.jarvis.assistant.tools.ToolLogEntry
@@ -28,6 +29,7 @@ class LiveVoiceSession(
     context: Context,
     private val prefs: JarvisPreferences,
     localStore: JarvisLocalStore,
+    private val proStore: JarvisProStore = JarvisProStore(context),
     private val onState: (OrbState) -> Unit,
     private val onAudioLevel: (Float) -> Unit,
     private val onTransientError: (String) -> Unit,
@@ -39,6 +41,7 @@ class LiveVoiceSession(
     private val router = AudioSessionRouter(context)
     private val active = AtomicBoolean(false)
     private val pendingVoiceSwitch = AtomicBoolean(false)
+    private val activeToolCalls = java.util.concurrent.atomic.AtomicInteger(0)
 
     @Volatile
     private var client: GeminiLiveClient? = null
@@ -69,8 +72,18 @@ class LiveVoiceSession(
         onScreenshotCaptured = { jpeg ->
             client?.sendImageFrame(jpeg)
         },
-        prefs = prefs
+        prefs = prefs,
+        proStore = proStore
     )
+
+    fun sendImagePrompt(jpeg: ByteArray, prompt: String) {
+        if (!active.get()) return
+        lastActivityMs = System.currentTimeMillis()
+        client?.sendImageFrame(jpeg)
+        if (prompt.isNotBlank()) {
+            client?.sendRealtimeText(prompt)
+        }
+    }
 
     fun start(playChime: Boolean = true) {
         if (!active.compareAndSet(false, true)) return
@@ -144,7 +157,11 @@ class LiveVoiceSession(
 
         val liveClient = GeminiLiveClient()
         client = liveClient
-        val systemPrompt = PromptBuilder.build(prefs.userName.value, prefs.language.value)
+        val systemPrompt = PromptBuilder.build(
+            userName = prefs.userName.value,
+            language = prefs.language.value,
+            memoriesBlock = proStore.formatMemoriesForPrompt()
+        )
 
         liveClient.connect(
             apiKey = apiKey,
@@ -192,13 +209,19 @@ class LiveVoiceSession(
                 override fun onToolCall(callId: String, name: String, args: JsonObject) {
                     if (!active.get()) return
                     lastActivityMs = System.currentTimeMillis()
+                    activeToolCalls.incrementAndGet()
                     if (!isSpeakingNow) onState(OrbState.THINKING)
                     scope.launch {
-                        val response = toolDispatcher.dispatch(name, args)
-                        onLogUpdated(toolDispatcher.getRecentLogs())
-                        lastActivityMs = System.currentTimeMillis()
-                        if (active.get()) {
-                            liveClient.sendToolResponse(callId, name, response)
+                        try {
+                            val response = toolDispatcher.dispatch(name, args)
+                            onLogUpdated(toolDispatcher.getRecentLogs())
+                            lastActivityMs = System.currentTimeMillis()
+                            if (active.get()) {
+                                liveClient.sendToolResponse(callId, name, response)
+                            }
+                        } finally {
+                            activeToolCalls.decrementAndGet()
+                            lastActivityMs = System.currentTimeMillis()
                         }
                     }
                 }
@@ -253,7 +276,8 @@ class LiveVoiceSession(
                 delay(500)
                 val idleMs = System.currentTimeMillis() - lastActivityMs
                 val ready = client?.isSetupReady() == true
-                if (ready && !isSpeakingNow && player?.hasPendingAudio() != true &&
+                if (ready && activeToolCalls.get() == 0 && !isSpeakingNow &&
+                    player?.hasPendingAudio() != true &&
                     idleMs >= JarvisConstants.SILENCE_TIMEOUT_MS
                 ) {
                     stop()

@@ -16,8 +16,14 @@ android {
     applicationId = "com.jarvis.assistant"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val envVersionCode = System.getenv("JARVIS_VERSION_CODE")?.toIntOrNull()
+      ?: (project.findProperty("jarvisVersionCode") as? String)?.toIntOrNull()
+      ?: 1
+    val envVersionName = System.getenv("JARVIS_VERSION_NAME")?.takeIf { it.isNotBlank() }
+      ?: (project.findProperty("jarvisVersionName") as? String)?.takeIf { it.isNotBlank() }
+      ?: "1.0"
+    versionCode = envVersionCode
+    versionName = envVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

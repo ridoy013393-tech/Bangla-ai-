@@ -468,6 +468,57 @@ class ExtraDeviceTools(
         return DirectTools.ok("Routine '${created.name}' created.")
     }
 
+    fun scheduleAutoHandle(
+        label: String?,
+        startHour: Int,
+        startMinute: Int,
+        endHour: Int,
+        endMinute: Int,
+        handleCalls: Boolean,
+        handleMessages: Boolean,
+        enableDnd: Boolean,
+        customMessage: String?
+    ): JsonObject {
+        val created = localStore.addSchedule(
+            label = label.orEmpty().ifBlank { "Auto Handle" },
+            startHour = startHour,
+            startMinute = startMinute,
+            endHour = endHour,
+            endMinute = endMinute,
+            handleCalls = handleCalls,
+            handleMessages = handleMessages,
+            enableDnd = enableDnd,
+            customMessage = customMessage.orEmpty()
+        )
+        return DirectTools.ok(
+            "Scheduled '${created.label}' from ${created.formatWindow()} (calls=${created.handleCalls}, messages=${created.handleMessages})."
+        )
+    }
+
+    fun listSchedules(): JsonObject {
+        val arr = JsonArray()
+        localStore.schedules.value.forEach { s ->
+            arr.add(JsonObject().apply {
+                addProperty("id", s.id)
+                addProperty("label", s.label)
+                addProperty("window", s.formatWindow())
+                addProperty("enabled", s.enabled)
+                addProperty("handle_calls", s.handleCalls)
+                addProperty("handle_messages", s.handleMessages)
+                addProperty("message", s.customMessage)
+            })
+        }
+        return JsonObject().apply {
+            addProperty("ok", true)
+            add("schedules", arr)
+        }
+    }
+
+    fun deleteSchedule(id: String): JsonObject {
+        val ok = localStore.deleteSchedule(id.trim())
+        return if (ok) DirectTools.ok("Schedule deleted.") else DirectTools.err("not_found", "Schedule id not found.")
+    }
+
     fun runRoutine(name: String): JsonObject {
         val routine = localStore.findRoutine(name)
             ?: return DirectTools.err("not_found", "Routine '$name' not found.")

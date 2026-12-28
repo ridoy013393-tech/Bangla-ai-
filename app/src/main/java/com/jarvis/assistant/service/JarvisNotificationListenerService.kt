@@ -113,23 +113,71 @@ class JarvisNotificationListenerService : NotificationListenerService() {
 
         val controller = (application as? JarvisApplication)?.controller ?: return
         val prefs = controller.prefs
+        val activeSchedule = controller.localStore.findActiveScheduleNow()
+        val handleCallsNow = prefs.busyModeEnabled.value || (activeSchedule?.handleCalls == true)
+        val handleMessagesNow = prefs.autoReplyEnabled.value || (activeSchedule?.handleMessages == true)
 
-        if (isIncomingCall && prefs.busyModeEnabled.value) {
+        // Check VIP contacts and emergency repeat-call bypass
+        val senderLower = item.sender.lowercase()
+        val isVip = prefs.vipContacts.value.split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .any { senderLower.contains(it) }
+        val isRepeatEmergencyCall = isIncomingCall && prefs.allowRepeatCalls.value &&
+            recordAndCheckRepeatCall("$pkg:$senderLower")
+
+        if (isIncomingCall && (isVip || isRepeatEmergencyCall)) {
+            val isBn = prefs.uiLanguage.value != "en"
+            val who = item.sender.ifBlank { appLabel }
+            AutoReplyEngine.speakBusyAnnouncement(
+                this,
+                if (isBn) "জরুরি কল: $who" else "Priority call from $who",
+                isBn
+            )
+            controller.localStore.recordAutomationEvent(
+                appLabel, who,
+                if (isVip) "vip_bypass" else "repeat_call_bypass",
+                if (isBn) "রিং চালু রাখা হয়েছে" else "Allowed to ring"
+            )
+            return
+        }
+
+        if (prefs.announceNotifications.value) {
+            val isBn = prefs.uiLanguage.value != "en"
+            val who = item.sender.ifBlank { appLabel }
+            val announcement = if (isIncomingCall) {
+                if (isBn) "$appLabel থেকে $who কল করছেন" else "Incoming $appLabel call from $who"
+            } else {
+                val snippet = item.text.take(70)
+                if (isBn) "$who বলেছেন: $snippet" else "$who says: $snippet"
+            }
+            AutoReplyEngine.speakBusyAnnouncement(this, announcement, isBn)
+        }
+
+        if (isIncomingCall && handleCallsNow) {
+            val scheduleMsg = activeSchedule?.customMessage?.takeIf { it.isNotBlank() }
             handleBusyIncomingCall(
                 key = "$pkg:${item.sender.lowercase()}",
                 notificationId = item.id,
                 appLabel = appLabel,
                 sender = item.sender.ifBlank { appLabel },
                 notification = notification,
-                replyRef = replyRef
+                replyRef = replyRef,
+                overrideMessage = scheduleMsg
             )
             return
         }
 
-        if (!isIncomingCall && replyRef != null && prefs.autoReplyEnabled.value) {
+        if (!isIncomingCall && replyRef != null && handleMessagesNow) {
             val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
             if (prefs.skipGroupChats.value && isGroup) return
-            if (pkg !in prefs.autoReplyApps.value) return
+            val isKnownOrSms = AutoReplyEngine.SUPPORTED_APPS.any { it.packageName == pkg } ||
+                pkg.contains(".mms") || pkg.contains("messaging") || pkg.contains("imo.android")
+            val appAllowed = (pkg in prefs.autoReplyApps.value) ||
+                (activeSchedule?.handleMessages == true && isKnownOrSms) ||
+                (prefs.autoReplyEnabled.value && (pkg.contains(".mms") || pkg.contains("messaging")) &&
+                    "com.google.android.apps.messaging" in prefs.autoReplyApps.value)
+            if (!appAllowed) return
             val excluded = prefs.excludedContacts.value
                 .split(',')
                 .map { it.trim().lowercase() }
@@ -140,8 +188,9 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             val apiKey = prefs.getApiKey()
             val useAi = prefs.autoReplyAiMode.value
             val replyLang = prefs.language.value
-            val template = prefs.autoReplyTemplate.value
-            val busyNow = prefs.busyModeEnabled.value
+            val template = activeSchedule?.customMessage?.takeIf { it.isNotBlank() }
+                ?: prefs.autoReplyTemplate.value
+            val busyNow = handleCallsNow
 
             scope.launch {
                 val replyText = AutoReplyEngine.generateReplyBlocking(
@@ -156,10 +205,17 @@ class JarvisNotificationListenerService : NotificationListenerService() {
                 )
                 val sent = sendReply(item.id, replyText)
                 if (sent) {
+                    val tag = if (activeSchedule != null) {
+                        "schedule:${activeSchedule.label}"
+                    } else if (useAi && apiKey.isNotBlank()) {
+                        "ai_reply"
+                    } else {
+                        "template_reply"
+                    }
                     controller.localStore.recordAutomationEvent(
                         appLabel = appLabel,
                         sender = item.sender.ifBlank { appLabel },
-                        action = if (useAi && apiKey.isNotBlank()) "ai_reply" else "template_reply",
+                        action = tag,
                         sentText = replyText
                     )
                     controller.recordExternalAction("auto_reply:$appLabel", true)
@@ -183,13 +239,15 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         appLabel: String,
         sender: String,
         notification: Notification,
-        replyRef: ReplyActionRef?
+        replyRef: ReplyActionRef?,
+        overrideMessage: String? = null
     ) {
         if (!AutoReplyEngine.canHandleCall(key)) return
         val controller = (application as? JarvisApplication)?.controller ?: return
         val prefs = controller.prefs
         val mode = prefs.busyCallAction.value
-        val busyMsg = prefs.busyCallMessage.value.ifBlank { "আমি এখন ব্যস্ত আছি, পরে কল দেব।" }
+        val busyMsg = overrideMessage?.takeIf { it.isNotBlank() }
+            ?: prefs.busyCallMessage.value.ifBlank { "আমি এখন ব্যস্ত আছি, পরে কল দেব।" }
         val isBn = prefs.uiLanguage.value != "en"
 
         val answerAction = findCallAction(notification, listOf("answer", "accept", "pick", "রিসিভ", "উত্তর"))
@@ -339,6 +397,20 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             val target = "${context.packageName}/${JarvisNotificationListenerService::class.java.name}"
             val shortTarget = "${context.packageName}/.service.JarvisNotificationListenerService"
             return flat.split(':').any { it.equals(target, true) || it.equals(shortTarget, true) }
+        }
+
+        private val recentCallTimestamps = mutableMapOf<String, Long>()
+
+        private fun recordAndCheckRepeatCall(key: String): Boolean {
+            val now = System.currentTimeMillis()
+            synchronized(recentCallTimestamps) {
+                val prev = recentCallTimestamps[key]
+                recentCallTimestamps[key] = now
+                if (recentCallTimestamps.size > 40) {
+                    recentCallTimestamps.entries.removeAll { now - it.value > 180_000L }
+                }
+                return prev != null && (now - prev) in 12_000L..180_000L
+            }
         }
 
         fun clearAll() {

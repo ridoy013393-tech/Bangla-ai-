@@ -54,7 +54,7 @@ import com.jarvis.assistant.service.JarvisNotificationListenerService
 import com.jarvis.assistant.ui.theme.LocalJarvisPalette
 
 enum class SettingsRoute {
-    MAIN, API_KEY, VOICE, LANGUAGE, ACCESSIBILITY, NOTIFICATIONS, PERMISSIONS, BLOCKLIST
+    MAIN, API_KEY, VOICE, LANGUAGE, ACCESSIBILITY, NOTIFICATIONS, PERMISSIONS, BLOCKLIST, UPDATES
 }
 
 @Composable
@@ -71,6 +71,7 @@ fun SettingsScreen(
     bootAutoStart: Boolean,
     darkTheme: Boolean,
     customBlockedPackages: Set<String>,
+    githubRepo: String = "",
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSelectVoice: (String) -> Unit,
@@ -83,6 +84,7 @@ fun SettingsScreen(
     onToggleBootAutoStart: (Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onToggleBlockedPackage: (String) -> Unit,
+    onSaveGithubRepo: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
@@ -158,6 +160,13 @@ fun SettingsScreen(
                 onBack = { route = SettingsRoute.MAIN }
             )
 
+            SettingsRoute.UPDATES -> AppUpdateView(
+                copy = copy,
+                savedRepo = githubRepo,
+                onSaveRepo = onSaveGithubRepo,
+                onBack = { route = SettingsRoute.MAIN }
+            )
+
             SettingsRoute.MAIN -> {
                 BackHandler(onBack = onClose)
                 SettingsMainContent(
@@ -190,6 +199,7 @@ fun SettingsScreen(
                     onOpenNotifications = { route = SettingsRoute.NOTIFICATIONS },
                     onOpenPermissions = { route = SettingsRoute.PERMISSIONS },
                     onOpenBlocklist = { route = SettingsRoute.BLOCKLIST },
+                    onOpenUpdates = { route = SettingsRoute.UPDATES },
                     onClose = onClose
                 )
             }
@@ -219,6 +229,7 @@ private fun SettingsMainContent(
     onOpenNotifications: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenBlocklist: () -> Unit,
+    onOpenUpdates: () -> Unit,
     onClose: () -> Unit
 ) {
     val palette = LocalJarvisPalette.current
@@ -302,6 +313,13 @@ private fun SettingsMainContent(
             SettingsValueRow(copy.rowSystemPerms, ">", "row_system_perms", onOpenPermissions)
             HorizontalDivider(color = palette.divider)
             SettingsValueRow(copy.rowBlocklist, blockedCount.toString(), "row_blocklist", onOpenBlocklist)
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(
+                if (copy.isBn) "অ্যাপ আপডেট" else "app updates",
+                "v${com.example.BuildConfig.VERSION_NAME}",
+                "row_app_updates",
+                onOpenUpdates
+            )
         }
 
         Spacer(modifier = Modifier.height(24.dp))

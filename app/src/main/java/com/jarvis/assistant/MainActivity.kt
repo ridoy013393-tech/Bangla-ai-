@@ -13,6 +13,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -33,6 +34,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.assistant.data.JarvisStrings
+import com.jarvis.assistant.service.FloatingOrbService
 import com.jarvis.assistant.service.JarvisAccessibilityService
 import com.jarvis.assistant.service.JarvisNotificationListenerService
 import com.jarvis.assistant.service.JarvisTileService
@@ -44,11 +46,12 @@ import com.jarvis.assistant.ui.workspace.AlertsScreen
 import com.jarvis.assistant.ui.workspace.AutomationScreen
 import com.jarvis.assistant.ui.workspace.CalendarScreen
 import com.jarvis.assistant.ui.workspace.HistoryScreen
+import com.jarvis.assistant.ui.workspace.IntelligenceScreen
 import com.jarvis.assistant.ui.workspace.NotesScreen
 import com.jarvis.assistant.ui.workspace.RoutinesScreen
 
 private enum class AppScreen {
-    HOME, SETTINGS, AUTOMATION, ROUTINES, CALENDAR, NOTES, ALERTS, HISTORY
+    HOME, SETTINGS, AUTOMATION, ROUTINES, CALENDAR, NOTES, ALERTS, HISTORY, INTELLIGENCE
 }
 
 class MainActivity : ComponentActivity() {
@@ -100,6 +103,16 @@ class MainActivity : ComponentActivity() {
             val routines by controller.localStore.routines.collectAsStateWithLifecycle()
             val smsTemplates by controller.localStore.smsTemplates.collectAsStateWithLifecycle()
             val automationEvents by controller.localStore.automationEvents.collectAsStateWithLifecycle()
+            val schedules by controller.localStore.schedules.collectAsStateWithLifecycle()
+            val vipContacts by controller.prefs.vipContacts.collectAsStateWithLifecycle()
+            val allowRepeatCalls by controller.prefs.allowRepeatCalls.collectAsStateWithLifecycle()
+            val announceNotifications by controller.prefs.announceNotifications.collectAsStateWithLifecycle()
+            val floatingOrbEnabled by controller.prefs.floatingOrbEnabled.collectAsStateWithLifecycle()
+            val defaultCity by controller.prefs.defaultCity.collectAsStateWithLifecycle()
+            val githubRepo by controller.prefs.githubRepo.collectAsStateWithLifecycle()
+            val memories by controller.proStore.memories.collectAsStateWithLifecycle()
+            val reminders by controller.proStore.reminders.collectAsStateWithLifecycle()
+            val triggers by controller.proStore.triggers.collectAsStateWithLifecycle()
             val alerts by JarvisNotificationListenerService.notificationsFlow.collectAsStateWithLifecycle()
             val logs by controller.actionLogs.collectAsStateWithLifecycle()
 
@@ -114,6 +127,8 @@ class MainActivity : ComponentActivity() {
             var accessibilityOn by remember { mutableStateOf(JarvisAccessibilityService.isEnabled(this)) }
             var notificationsOn by remember { mutableStateOf(JarvisNotificationListenerService.isEnabled(this)) }
             var batteryIgnored by remember { mutableStateOf(isBatteryIgnored()) }
+            var overlayGranted by remember { mutableStateOf(FloatingOrbService.canDrawOverlays(this)) }
+            var deviceHealth by remember { mutableStateOf(controller.readDeviceHealth()) }
 
             DisposableEffect(lifecycleOwner) {
                 val obs = LifecycleEventObserver { _, event ->
@@ -121,6 +136,9 @@ class MainActivity : ComponentActivity() {
                         accessibilityOn = JarvisAccessibilityService.isEnabled(this@MainActivity)
                         notificationsOn = JarvisNotificationListenerService.isEnabled(this@MainActivity)
                         batteryIgnored = isBatteryIgnored()
+                        overlayGranted = FloatingOrbService.canDrawOverlays(this@MainActivity)
+                        deviceHealth = controller.readDeviceHealth()
+                        controller.syncFloatingOrbIfAllowed()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(obs)
@@ -147,6 +165,60 @@ class MainActivity : ComponentActivity() {
                 controller.syncWakeWordService()
                 if (controller.hasMicPermission() && shouldAskBatteryOptimization(controller.prefs.wasBatteryPromptShown())) {
                     showBatteryPrompt = true
+                }
+            }
+
+            val cameraVisionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.TakePicturePreview()
+            ) { bmp ->
+                if (bmp != null) {
+                    val baos = java.io.ByteArrayOutputStream()
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, baos)
+                    val jpeg = baos.toByteArray()
+                    val prompt = if (uiLanguage == "bn") {
+                        "এই ছবিটা দেখে সংক্ষেপে বলো এখানে কী আছে বা গুরুত্বপূর্ণ লেখা থাকলে পড়ে দাও।"
+                    } else {
+                        "Describe briefly what you see in this photo and read any important text."
+                    }
+                    controller.sendVisionImage(jpeg, prompt)
+                    screen = AppScreen.HOME
+                }
+            }
+
+            val cameraPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    try {
+                        cameraVisionLauncher.launch(null)
+                    } catch (_: Exception) {
+                        controller.showTransientError(if (uiLanguage == "bn") "ক্যামেরা খোলা যায়নি" else "Could not open camera")
+                    }
+                } else {
+                    controller.showTransientError(if (uiLanguage == "bn") "ক্যামেরা পারমিশন দিন" else "Camera permission needed")
+                }
+            }
+
+            fun openCameraVision() {
+                val ok = androidx.core.content.ContextCompat.checkSelfPermission(
+                    this@MainActivity, Manifest.permission.CAMERA
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (ok) {
+                    try {
+                        cameraVisionLauncher.launch(null)
+                    } catch (_: Exception) {
+                        controller.showTransientError(if (uiLanguage == "bn") "ক্যামেরা খোলা যায়নি" else "Could not open camera")
+                    }
+                } else {
+                    cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                }
+            }
+
+            val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia()
+            ) { uri ->
+                if (uri != null) {
+                    controller.applyWallpaperFromUri(uri)
                 }
             }
 
@@ -203,6 +275,7 @@ class MainActivity : ComponentActivity() {
                             bootAutoStart = bootAutoStart,
                             darkTheme = darkTheme,
                             customBlockedPackages = customBlocked,
+                            githubRepo = githubRepo,
                             onSaveApiKey = { controller.prefs.setApiKey(it) },
                             onClearApiKey = { controller.prefs.clearApiKey() },
                             onSelectVoice = { controller.prefs.setVoiceName(it) },
@@ -215,6 +288,7 @@ class MainActivity : ComponentActivity() {
                             onToggleBootAutoStart = { controller.prefs.setBootAutoStart(it) },
                             onToggleTheme = { controller.prefs.setDarkTheme(it) },
                             onToggleBlockedPackage = { controller.prefs.toggleCustomBlockedPackage(it) },
+                            onSaveGithubRepo = { controller.prefs.setGithubRepo(it) },
                             onClose = { screen = AppScreen.HOME }
                         )
 
@@ -232,6 +306,46 @@ class MainActivity : ComponentActivity() {
                             excludedContacts = excludedContacts,
                             smsTemplates = smsTemplates,
                             events = automationEvents,
+                            schedules = schedules,
+                            onAddSchedule = { label, sh, sm, eh, em, msg ->
+                                controller.localStore.addSchedule(
+                                    label = label,
+                                    startHour = sh,
+                                    startMinute = sm,
+                                    endHour = eh,
+                                    endMinute = em,
+                                    handleCalls = true,
+                                    handleMessages = true,
+                                    enableDnd = false,
+                                    customMessage = msg
+                                )
+                            },
+                            onToggleSchedule = { controller.localStore.toggleSchedule(it) },
+                            onDeleteSchedule = { controller.localStore.deleteSchedule(it) },
+                            floatingOrbEnabled = floatingOrbEnabled,
+                            overlayPermissionGranted = overlayGranted,
+                            vipContacts = vipContacts,
+                            allowRepeatCalls = allowRepeatCalls,
+                            announceNotifications = announceNotifications,
+                            onToggleFloatingOrb = { wantOn ->
+                                if (wantOn && !FloatingOrbService.canDrawOverlays(this@MainActivity)) {
+                                    controller.prefs.setFloatingOrbEnabled(true)
+                                    try {
+                                        startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                "package:$packageName".toUri()
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                } else {
+                                    controller.setFloatingOrbEnabled(wantOn)
+                                }
+                            },
+                            onSaveVipContacts = { controller.prefs.setVipContacts(it) },
+                            onToggleRepeatCalls = { controller.prefs.setAllowRepeatCalls(it) },
+                            onToggleAnnounce = { controller.prefs.setAnnounceNotifications(it) },
                             onToggleBusyMode = { controller.setBusyMode(it) },
                             onSetBusyCallAction = { controller.prefs.setBusyCallAction(it) },
                             onSaveBusyCallMessage = { controller.prefs.setBusyCallMessage(it) },
@@ -294,6 +408,29 @@ class MainActivity : ComponentActivity() {
                             onBack = { screen = AppScreen.HOME }
                         )
 
+                        AppScreen.INTELLIGENCE -> IntelligenceScreen(
+                            copy = copy,
+                            health = deviceHealth,
+                            defaultCity = defaultCity,
+                            memories = memories,
+                            reminders = reminders,
+                            triggers = triggers,
+                            onRefreshHealth = { deviceHealth = controller.readDeviceHealth() },
+                            onCameraVision = { openCameraVision() },
+                            onPickWallpaper = {
+                                wallpaperPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onSaveCity = { controller.prefs.setDefaultCity(it) },
+                            onAddMemory = { k, v -> controller.proStore.saveMemory(k, v) },
+                            onDeleteMemory = { controller.proStore.deleteMemory(it) },
+                            onAddReminder = { text, mins -> controller.scheduleReminderFromUi(text, mins) },
+                            onDeleteReminder = { controller.deleteReminderFromUi(it) },
+                            onToggleTrigger = { controller.proStore.toggleTrigger(it) },
+                            onBack = { screen = AppScreen.HOME }
+                        )
+
                         AppScreen.HOME -> HomeScreen(
                             copy = copy,
                             orbState = orbState,
@@ -305,7 +442,7 @@ class MainActivity : ComponentActivity() {
                             accessibilityOn = accessibilityOn,
                             notificationsOn = notificationsOn,
                             batteryIgnored = batteryIgnored,
-                            automationCount = automationEvents.size,
+                            automationCount = automationEvents.size + schedules.count { it.enabled },
                             routinesCount = routines.size,
                             notesCount = notes.size,
                             alertsCount = alerts.size,
@@ -336,6 +473,16 @@ class MainActivity : ComponentActivity() {
                             onOpenNotes = { screen = AppScreen.NOTES },
                             onOpenAlerts = { screen = AppScreen.ALERTS },
                             onOpenHistory = { screen = AppScreen.HISTORY },
+                            onOpenIntelligence = {
+                                deviceHealth = controller.readDeviceHealth()
+                                screen = AppScreen.INTELLIGENCE
+                            },
+                            onCameraVision = { openCameraVision() },
+                            onPickWallpaper = {
+                                wallpaperPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
                             onRequestBattery = { openBatteryExemption() },
                             showBatteryPrompt = showBatteryPrompt,
                             onAllowBattery = {

@@ -68,6 +68,32 @@ object ToolDeclarations {
                     required = listOf("ms")
                 )
             )
+            add(
+                fn(
+                    "tap_coordinates",
+                    "Tap a screen position by percentage (0..100) after calling take_screenshot for unlabeled icons/buttons.",
+                    props = mapOf(
+                        "x_percent" to prop("NUMBER", "Horizontal position from left (0..100)"),
+                        "y_percent" to prop("NUMBER", "Vertical position from top (0..100)"),
+                        "mode" to prop("STRING", "tap or long_press (default tap)")
+                    ),
+                    required = listOf("x_percent", "y_percent")
+                )
+            )
+            add(
+                fn(
+                    "swipe_coordinates",
+                    "Swipe from one screen percentage point to another.",
+                    props = mapOf(
+                        "start_x" to prop("NUMBER", "Start X percent (0..100)"),
+                        "start_y" to prop("NUMBER", "Start Y percent (0..100)"),
+                        "end_x" to prop("NUMBER", "End X percent (0..100)"),
+                        "end_y" to prop("NUMBER", "End Y percent (0..100)"),
+                        "duration_ms" to prop("INTEGER", "Swipe duration ms (default 280)")
+                    ),
+                    required = listOf("start_x", "start_y", "end_x", "end_y")
+                )
+            )
 
             // Direct device tools
             add(
@@ -327,10 +353,144 @@ object ToolDeclarations {
             )
             add(
                 fn(
+                    "schedule_auto_handle",
+                    "Schedule Jarvis to automatically handle incoming calls and SMS/WhatsApp/Messenger/imo messages between a start and end time (24h format, e.g. 8:00 to 13:00).",
+                    props = mapOf(
+                        "label" to prop("STRING", "Short name like Morning Busy or Office"),
+                        "start_hour" to prop("INTEGER", "Start hour in 24h format (0..23)"),
+                        "start_minute" to prop("INTEGER", "Start minute (0..59, default 0)"),
+                        "end_hour" to prop("INTEGER", "End hour in 24h format (0..23)"),
+                        "end_minute" to prop("INTEGER", "End minute (0..59, default 0)"),
+                        "handle_calls" to prop("BOOLEAN", "Handle incoming calls during this window (default true)"),
+                        "handle_messages" to prop("BOOLEAN", "Auto-reply to chat/SMS notifications during this window (default true)"),
+                        "enable_dnd" to prop("BOOLEAN", "Optional DND flag (default false)"),
+                        "message" to prop("STRING", "Optional custom busy/reply message")
+                    ),
+                    required = listOf("start_hour", "end_hour")
+                )
+            )
+            add(fn("list_schedules", "List all saved auto-handling time schedules."))
+            add(
+                fn(
+                    "delete_schedule",
+                    "Delete a saved auto-handling schedule by id.",
+                    props = mapOf("id" to prop("STRING", "Schedule id from list_schedules")),
+                    required = listOf("id")
+                )
+            )
+            add(
+                fn(
                     "run_routine",
                     "Run a saved multi-step routine by name (e.g. Sleep Mode, Morning Mode, Work Mode, Busy Focus).",
                     props = mapOf("name" to prop("STRING", "Routine name")),
                     required = listOf("name")
+                )
+            )
+
+            // Pro system, diagnostics, logs, wallpaper & digest
+            add(fn("set_wallpaper", "Open wallpaper chooser or guide user to pick a photo from Jarvis Home Wallpaper button."))
+            add(fn("get_device_status", "Get real battery %, charging, temperature, RAM, free storage, network, ringer, and DND state."))
+            add(
+                fn(
+                    "get_app_usage",
+                    "Get today's screen time per app (e.g. TikTok, YouTube, WhatsApp).",
+                    props = mapOf("app_filter" to prop("STRING", "Optional app name filter"))
+                )
+            )
+            add(
+                fn(
+                    "get_recent_calls",
+                    "Read recent phone call log entries.",
+                    props = mapOf(
+                        "limit" to prop("INTEGER", "Max calls to return (default 8)"),
+                        "missed_only" to prop("BOOLEAN", "True to show only missed calls")
+                    )
+                )
+            )
+            add(
+                fn(
+                    "read_recent_sms",
+                    "Read recent non-sensitive SMS inbox messages (OTPs are skipped automatically).",
+                    props = mapOf(
+                        "limit" to prop("INTEGER", "Max messages (default 8)"),
+                        "sender_filter" to prop("STRING", "Optional sender filter")
+                    )
+                )
+            )
+            add(
+                fn(
+                    "get_activity_digest",
+                    "Get summary of calls and messages handled automatically in the last N hours.",
+                    props = mapOf("hours" to prop("INTEGER", "Lookback window in hours (default 8)"))
+                )
+            )
+
+            // Long-term personal memory
+            add(
+                fn(
+                    "remember_fact",
+                    "Remember a durable personal preference, contact relation, habit, or fact across sessions.",
+                    props = mapOf(
+                        "key" to prop("STRING", "Short topic like 'home_city', 'office_hours', 'mom_name'"),
+                        "value" to prop("STRING", "Fact to remember")
+                    ),
+                    required = listOf("key", "value")
+                )
+            )
+            add(fn("recall_memory", "List all remembered personal facts."))
+            add(
+                fn(
+                    "forget_fact",
+                    "Delete a remembered fact by id or key.",
+                    props = mapOf("id" to prop("STRING", "Memory id or key")),
+                    required = listOf("id")
+                )
+            )
+
+            // Exact voice reminders
+            add(
+                fn(
+                    "create_reminder",
+                    "Schedule an exact alarm reminder that notifies and speaks aloud.",
+                    props = mapOf(
+                        "text" to prop("STRING", "What to remind the user about"),
+                        "delay_minutes" to prop("INTEGER", "Minutes from now (e.g. 30)"),
+                        "timestamp_ms" to prop("INTEGER", "Optional exact epoch ms timestamp")
+                    ),
+                    required = listOf("text")
+                )
+            )
+            add(fn("list_reminders", "List saved reminders."))
+            add(
+                fn(
+                    "delete_reminder",
+                    "Delete a saved reminder by id.",
+                    props = mapOf("id" to prop("STRING", "Reminder id")),
+                    required = listOf("id")
+                )
+            )
+
+            // Free live internet tools
+            add(
+                fn(
+                    "get_weather",
+                    "Get live current weather and today's forecast for the user's location or a named city.",
+                    props = mapOf("city" to prop("STRING", "Optional city name like Dhaka, Chittagong, Kolkata"))
+                )
+            )
+            add(
+                fn(
+                    "get_prayer_times",
+                    "Get today's Islamic prayer times (Fajr, Dhuhr, Asr, Maghrib, Isha, Sunrise).",
+                    props = mapOf("city" to prop("STRING", "Optional city name"))
+                )
+            )
+            add(
+                fn(
+                    "web_search",
+                    "Search live public answers (DuckDuckGo / Wikipedia) without opening a browser.",
+                    props = mapOf("query" to prop("STRING", "Search query")),
+                    required = listOf("query")
                 )
             )
 

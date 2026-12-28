@@ -34,6 +34,8 @@ class JarvisForegroundService : Service() {
         }
     }
 
+    private var triggerReceiver: android.content.BroadcastReceiver? = null
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -43,6 +45,39 @@ class JarvisForegroundService : Service() {
         }
         acquireWakeLock()
         renewHandler.postDelayed(renewRunnable, WAKE_RENEW_INTERVAL_MS)
+        registerDeviceTriggers()
+    }
+
+    private fun registerDeviceTriggers() {
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val app = application as? JarvisApplication ?: return
+                when (intent?.action) {
+                    Intent.ACTION_POWER_CONNECTED ->
+                        app.controller.onDeviceTrigger(com.jarvis.assistant.data.JarvisProStore.EVENT_CHARGER_CONNECTED)
+                    Intent.ACTION_POWER_DISCONNECTED ->
+                        app.controller.onDeviceTrigger(com.jarvis.assistant.data.JarvisProStore.EVENT_CHARGER_DISCONNECTED)
+                    Intent.ACTION_BATTERY_LOW ->
+                        app.controller.onDeviceTrigger(com.jarvis.assistant.data.JarvisProStore.EVENT_BATTERY_LOW)
+                    Intent.ACTION_HEADSET_PLUG -> {
+                        if (intent.getIntExtra("state", 0) == 1) {
+                            app.controller.onDeviceTrigger(com.jarvis.assistant.data.JarvisProStore.EVENT_HEADSET_CONNECTED)
+                        }
+                    }
+                }
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_LOW)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+        }
+        try {
+            registerReceiver(rx, filter)
+            triggerReceiver = rx
+        } catch (_: Exception) {
+        }
     }
 
     private fun acquireWakeLock() {
@@ -105,6 +140,11 @@ class JarvisForegroundService : Service() {
 
     override fun onDestroy() {
         renewHandler.removeCallbacks(renewRunnable)
+        try {
+            triggerReceiver?.let { unregisterReceiver(it) }
+        } catch (_: Exception) {
+        }
+        triggerReceiver = null
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {

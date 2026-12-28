@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.automation.AutoReplyEngine
 import com.jarvis.assistant.data.JarvisAutomationEvent
 import com.jarvis.assistant.data.JarvisCopy
+import com.jarvis.assistant.data.JarvisSchedule
 import com.jarvis.assistant.ui.theme.LocalJarvisPalette
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,6 +75,19 @@ fun AutomationScreen(
     excludedContacts: String,
     smsTemplates: List<String>,
     events: List<JarvisAutomationEvent>,
+    schedules: List<JarvisSchedule>,
+    onAddSchedule: (String, Int, Int, Int, Int, String) -> Unit,
+    onToggleSchedule: (String) -> Unit,
+    onDeleteSchedule: (String) -> Unit,
+    floatingOrbEnabled: Boolean,
+    overlayPermissionGranted: Boolean,
+    vipContacts: String,
+    allowRepeatCalls: Boolean,
+    announceNotifications: Boolean,
+    onToggleFloatingOrb: (Boolean) -> Unit,
+    onSaveVipContacts: (String) -> Unit,
+    onToggleRepeatCalls: (Boolean) -> Unit,
+    onToggleAnnounce: (Boolean) -> Unit,
     onToggleBusyMode: (Boolean) -> Unit,
     onSetBusyCallAction: (String) -> Unit,
     onSaveBusyCallMessage: (String) -> Unit,
@@ -155,6 +169,31 @@ fun AutomationScreen(
         }
 
         Spacer(modifier = Modifier.height(18.dp))
+
+        // Time-Window Schedules (e.g. 08:00 – 13:00 auto-handle calls & messages)
+        ScheduleSectionCard(
+            copy = copy,
+            schedules = schedules,
+            onAddSchedule = onAddSchedule,
+            onToggleSchedule = onToggleSchedule,
+            onDeleteSchedule = onDeleteSchedule
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        ProAutomationExtras(
+            copy = copy,
+            floatingOrbEnabled = floatingOrbEnabled,
+            overlayPermissionGranted = overlayPermissionGranted,
+            vipContacts = vipContacts,
+            allowRepeatCalls = allowRepeatCalls,
+            announceNotifications = announceNotifications,
+            events = events,
+            onToggleFloatingOrb = onToggleFloatingOrb,
+            onSaveVipContacts = onSaveVipContacts,
+            onToggleRepeatCalls = onToggleRepeatCalls,
+            onToggleAnnounce = onToggleAnnounce
+        )
 
         // Section 1: Busy Mode (Phone, imo, WhatsApp calls)
         SectionCard(
@@ -473,7 +512,7 @@ fun AutomationScreen(
 }
 
 @Composable
-private fun SectionCard(
+internal fun SectionCard(
     icon: ImageVector,
     title: String,
     accent: androidx.compose.ui.graphics.Color,
@@ -510,7 +549,7 @@ private fun SectionCard(
 }
 
 @Composable
-private fun SelectChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun SelectChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val palette = LocalJarvisPalette.current
     Box(
         modifier = Modifier

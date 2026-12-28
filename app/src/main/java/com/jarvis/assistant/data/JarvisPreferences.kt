@@ -97,6 +97,26 @@ class JarvisPreferences(context: Context) {
     )
     val excludedContacts: StateFlow<String> = _excludedContacts.asStateFlow()
 
+    private val _vipContacts = MutableStateFlow(
+        uiPrefs.getString(KEY_VIP_CONTACTS, "") ?: ""
+    )
+    val vipContacts: StateFlow<String> = _vipContacts.asStateFlow()
+
+    private val _allowRepeatCalls = MutableStateFlow(uiPrefs.getBoolean(KEY_ALLOW_REPEAT_CALLS, true))
+    val allowRepeatCalls: StateFlow<Boolean> = _allowRepeatCalls.asStateFlow()
+
+    private val _announceNotifications = MutableStateFlow(uiPrefs.getBoolean(KEY_ANNOUNCE_NOTIFS, false))
+    val announceNotifications: StateFlow<Boolean> = _announceNotifications.asStateFlow()
+
+    private val _floatingOrbEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_FLOATING_ORB, false))
+    val floatingOrbEnabled: StateFlow<Boolean> = _floatingOrbEnabled.asStateFlow()
+
+    private val _defaultCity = MutableStateFlow(uiPrefs.getString(KEY_DEFAULT_CITY, "Dhaka") ?: "Dhaka")
+    val defaultCity: StateFlow<String> = _defaultCity.asStateFlow()
+
+    private val _githubRepo = MutableStateFlow(uiPrefs.getString(KEY_GITHUB_REPO, "") ?: "")
+    val githubRepo: StateFlow<String> = _githubRepo.asStateFlow()
+
     init {
         BlockedApps.setCustomBlockedPackages(_customBlockedPackages.value)
     }
@@ -218,6 +238,43 @@ class JarvisPreferences(context: Context) {
         _excludedContacts.value = cleaned
     }
 
+    fun setVipContacts(raw: String) {
+        val cleaned = raw.trim().take(300)
+        uiPrefs.edit { putString(KEY_VIP_CONTACTS, cleaned) }
+        _vipContacts.value = cleaned
+    }
+
+    fun setAllowRepeatCalls(allow: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_ALLOW_REPEAT_CALLS, allow) }
+        _allowRepeatCalls.value = allow
+    }
+
+    fun setAnnounceNotifications(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_ANNOUNCE_NOTIFS, enabled) }
+        _announceNotifications.value = enabled
+    }
+
+    fun setFloatingOrbEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_FLOATING_ORB, enabled) }
+        _floatingOrbEnabled.value = enabled
+    }
+
+    fun setDefaultCity(city: String) {
+        val cleaned = city.trim().ifEmpty { "Dhaka" }.take(60)
+        uiPrefs.edit { putString(KEY_DEFAULT_CITY, cleaned) }
+        _defaultCity.value = cleaned
+    }
+
+    fun setGithubRepo(repo: String) {
+        val cleaned = repo.trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removeSuffix("/")
+            .take(100)
+        uiPrefs.edit { putString(KEY_GITHUB_REPO, cleaned) }
+        _githubRepo.value = cleaned
+    }
+
     fun wasBatteryPromptShown(): Boolean = uiPrefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)
 
     fun markBatteryPromptShown() {
@@ -282,6 +339,12 @@ class JarvisPreferences(context: Context) {
         private const val KEY_BUSY_CALL_ACTION = "busy_call_action"
         private const val KEY_BUSY_CALL_MESSAGE = "busy_call_message"
         private const val KEY_EXCLUDED_CONTACTS = "auto_reply_excluded"
+        private const val KEY_VIP_CONTACTS = "vip_contacts"
+        private const val KEY_ALLOW_REPEAT_CALLS = "allow_repeat_calls"
+        private const val KEY_ANNOUNCE_NOTIFS = "announce_notifications"
+        private const val KEY_FLOATING_ORB = "floating_orb_enabled"
+        private const val KEY_DEFAULT_CITY = "default_city"
+        private const val KEY_GITHUB_REPO = "github_repo"
 
         const val DEFAULT_REPLY_TEMPLATE = "এখন একটু ব্যস্ত আছি, ফ্রি হয়ে রিপ্লাই দিচ্ছি।"
         const val DEFAULT_BUSY_CALL_MESSAGE = "আমি এখন ব্যস্ত আছি, একটু পরে কল দিচ্ছি।"

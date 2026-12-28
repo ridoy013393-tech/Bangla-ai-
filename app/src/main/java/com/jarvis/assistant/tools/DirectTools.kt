@@ -16,27 +16,61 @@ import com.google.gson.JsonObject
 
 /**
  * Fast, direct Android system tools that bypass UI tapping.
+ * Includes Bengali/English alias & package-name matching for reliable app launching
+ * (TikTok, imo, WhatsApp, Gallery, YouTube, etc.).
  */
 class DirectTools(private val context: Context) {
 
     private val appContext = context.applicationContext
 
     fun openApp(appName: String): JsonObject {
-        if (BlockedApps.isAppNameBlocked(appName)) {
+        val rawQuery = appName.trim()
+        if (rawQuery.isEmpty()) {
+            return err("invalid_args", "App name is empty.")
+        }
+        if (BlockedApps.isAppNameBlocked(rawQuery)) {
             return err("blocked_app", "That app is blocked for safety. Please open it yourself.")
         }
 
         val pm = appContext.packageManager
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launcherIntent, 0)
-        val target = apps.firstOrNull {
-            it.loadLabel(pm).toString().equals(appName.trim(), ignoreCase = true)
-        } ?: apps.firstOrNull {
-            it.loadLabel(pm).toString().contains(appName.trim(), ignoreCase = true)
-        }
+
+        val candidateTerms = expandAppAliases(rawQuery)
+        val normalizedTerms = candidateTerms.map { normalizeKey(it) }.filter { it.isNotEmpty() }
+
+        // 1. Exact package name match from known aliases
+        val target = KNOWN_PACKAGES
+            .firstOrNull { (alias, _) ->
+                val normAlias = normalizeKey(alias)
+                normalizedTerms.any { it == normAlias || it.contains(normAlias) }
+            }
+            ?.second
+            ?.firstNotNullOfOrNull { pkg ->
+                apps.firstOrNull { it.activityInfo.packageName.equals(pkg, ignoreCase = true) }
+            }
+            // 2. Exact normalized app label match
+            ?: apps.firstOrNull { info ->
+                val normLabel = normalizeKey(info.loadLabel(pm).toString())
+                normalizedTerms.any { it == normLabel }
+            }
+            // 3. Substring label match (supports partial English/Bengali names)
+            ?: apps.firstOrNull { info ->
+                val normLabel = normalizeKey(info.loadLabel(pm).toString())
+                val pkgLower = info.activityInfo.packageName.lowercase()
+                normalizedTerms.any { term ->
+                    term.length >= 2 && (normLabel.contains(term) || pkgLower.contains(term))
+                }
+            }
 
         if (target == null) {
-            return err("not_found", "App '$appName' not found.")
+            // Helpful fallback: return a sample of installed app names so Jarvis can retry accurately
+            val sample = apps.map { it.loadLabel(pm).toString() }.distinct().sorted().take(25)
+            return JsonObject().apply {
+                addProperty("ok", false)
+                addProperty("error", "not_found")
+                addProperty("hint", "App '$rawQuery' not found. Try one of the exact installed names: ${sample.joinToString(", ")}")
+            }
         }
 
         val pkg = target.activityInfo.packageName
@@ -46,9 +80,13 @@ class DirectTools(private val context: Context) {
 
         val launch = pm.getLaunchIntentForPackage(pkg)
             ?: return err("launch_failed", "Could not launch $appName.")
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        appContext.startActivity(launch)
-        return ok("Opened ${target.loadLabel(pm)}.")
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return try {
+            appContext.startActivity(launch)
+            ok("Opened ${target.loadLabel(pm)}.")
+        } catch (_: Exception) {
+            err("launch_failed", "Could not launch ${target.loadLabel(pm)}.")
+        }
     }
 
     fun openUrl(rawUrl: String): JsonObject {
@@ -213,7 +251,73 @@ class DirectTools(private val context: Context) {
         return null
     }
 
+    private fun expandAppAliases(query: String): List<String> {
+        val lower = query.lowercase()
+        val list = mutableListOf(query, lower)
+        BENGALI_ALIASES.forEach { (bn, en) ->
+            if (query.contains(bn)) list.add(en)
+        }
+        return list.distinct()
+    }
+
+    private fun normalizeKey(raw: String): String =
+        raw.lowercase().filter { it.isLetterOrDigit() }
+
     companion object {
+        private val BENGALI_ALIASES = listOf(
+            "টিকটক" to "tiktok",
+            "ইমু" to "imo",
+            "ইমো" to "imo",
+            "হোয়াটসঅ্যাপ" to "whatsapp",
+            "হোয়াটসঅ্যাপ" to "whatsapp",
+            "ওয়াটসঅ্যাপ" to "whatsapp",
+            "ফেসবুক" to "facebook",
+            "মেসেঞ্জার" to "messenger",
+            "ইউটিউব" to "youtube",
+            "ইনস্টাগ্রাম" to "instagram",
+            "টেলিগ্রাম" to "telegram",
+            "গ্যালারি" to "gallery",
+            "ফটো" to "photos",
+            "ক্যামেরা" to "camera",
+            "সেটিংস" to "settings",
+            "ক্রোম" to "chrome",
+            "ফোন" to "phone",
+            "কল" to "phone",
+            "মেসেজ" to "messages",
+            "এসএমএস" to "messages",
+            "ক্যালকুলেটর" to "calculator",
+            "ঘড়ি" to "clock",
+            "অ্যালার্ম" to "clock",
+            "ম্যাপ" to "maps",
+            "প্লে স্টোর" to "play store",
+            "প্লেস্টোর" to "play store"
+        )
+
+        private val KNOWN_PACKAGES = listOf(
+            "tiktok" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"),
+            "imo" to listOf("com.imo.android.imoim", "com.imo.android.imoimhd", "com.imo.android.imoimbeta"),
+            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+            "facebook" to listOf("com.facebook.katana", "com.facebook.lite"),
+            "messenger" to listOf("com.facebook.orca", "com.facebook.mlite"),
+            "youtube" to listOf("com.google.android.youtube"),
+            "instagram" to listOf("com.instagram.android"),
+            "telegram" to listOf("org.telegram.messenger", "org.telegram.plus"),
+            "gallery" to listOf(
+                "com.coloros.gallery3d",
+                "com.oplus.gallery3d",
+                "com.miui.gallery",
+                "com.sec.android.gallery3d",
+                "com.vivo.gallery",
+                "com.google.android.apps.photos",
+                "com.android.gallery3d"
+            ),
+            "photos" to listOf("com.google.android.apps.photos", "com.coloros.gallery3d", "com.miui.gallery"),
+            "chrome" to listOf("com.android.chrome"),
+            "camera" to listOf("com.oplus.camera", "com.coloros.camera", "com.android.camera", "com.google.android.GoogleCamera", "com.sec.android.app.camera"),
+            "settings" to listOf("com.android.settings"),
+            "playstore" to listOf("com.android.vending")
+        )
+
         fun ok(message: String): JsonObject = JsonObject().apply {
             addProperty("ok", true)
             addProperty("message", message)

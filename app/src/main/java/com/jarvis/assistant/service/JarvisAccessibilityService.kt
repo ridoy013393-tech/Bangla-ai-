@@ -290,6 +290,33 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun performTapCoordinates(xPercent: Float, yPercent: Float, longPress: Boolean): Boolean {
+        val dm = resources.displayMetrics
+        val x = (xPercent.coerceIn(0f, 100f) / 100f) * dm.widthPixels.toFloat()
+        val y = (yPercent.coerceIn(0f, 100f) / 100f) * dm.heightPixels.toFloat()
+        return dispatchTapGesture(x, y, longPress)
+    }
+
+    fun performSwipeCoordinates(
+        startXPct: Float,
+        startYPct: Float,
+        endXPct: Float,
+        endYPct: Float,
+        durationMs: Long = 280L
+    ): Boolean {
+        val dm = resources.displayMetrics
+        val sx = (startXPct.coerceIn(0f, 100f) / 100f) * dm.widthPixels.toFloat()
+        val sy = (startYPct.coerceIn(0f, 100f) / 100f) * dm.heightPixels.toFloat()
+        val ex = (endXPct.coerceIn(0f, 100f) / 100f) * dm.widthPixels.toFloat()
+        val ey = (endYPct.coerceIn(0f, 100f) / 100f) * dm.heightPixels.toFloat()
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex, ey)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(80L, 1200L))
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
     private fun dispatchTapGesture(x: Float, y: Float, longPress: Boolean): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val duration = if (longPress) 600L else 60L

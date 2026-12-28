@@ -40,12 +40,15 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -117,6 +120,9 @@ fun HomeScreen(
     onOpenNotes: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenIntelligence: () -> Unit,
+    onCameraVision: () -> Unit,
+    onPickWallpaper: () -> Unit,
     onRequestBattery: () -> Unit,
     showBatteryPrompt: Boolean,
     onAllowBattery: () -> Unit,
@@ -413,6 +419,42 @@ fun HomeScreen(
                     activeColor = palette.activeAccent,
                     onClick = onToggleAutoReply,
                     tag = "home_autoreply_pill",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Quick Pro Row: Camera Vision, Direct Wallpaper, Brain & Tools
+            Row(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ModePill(
+                    icon = Icons.Rounded.CameraAlt,
+                    label = if (copy.isBn) "ক্যামেরা" else "vision",
+                    active = false,
+                    activeColor = palette.activeAccent,
+                    onClick = onCameraVision,
+                    tag = "home_camera_pill",
+                    modifier = Modifier.weight(1f)
+                )
+                ModePill(
+                    icon = Icons.Rounded.Wallpaper,
+                    label = if (copy.isBn) "ওয়ালপেপার" else "wallpaper",
+                    active = false,
+                    activeColor = palette.activeAccent,
+                    onClick = onPickWallpaper,
+                    tag = "home_wallpaper_pill",
+                    modifier = Modifier.weight(1f)
+                )
+                ModePill(
+                    icon = Icons.Rounded.Psychology,
+                    label = if (copy.isBn) "ব্রেইন ও টুলস" else "brain",
+                    active = false,
+                    activeColor = palette.activeAccent,
+                    onClick = onOpenIntelligence,
+                    tag = "home_brain_pill",
                     modifier = Modifier.weight(1f)
                 )
             }

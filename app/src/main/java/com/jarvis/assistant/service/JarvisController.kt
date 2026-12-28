@@ -8,12 +8,16 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.jarvis.assistant.data.JarvisLocalStore
 import com.jarvis.assistant.data.JarvisPreferences
+import com.jarvis.assistant.data.JarvisProStore
 import com.jarvis.assistant.data.JarvisRoutine
 import com.jarvis.assistant.data.OrbState
 import com.jarvis.assistant.live.LiveVoiceSession
 import com.jarvis.assistant.live.VoicePreviewPlayer
+import com.jarvis.assistant.tools.DeviceHealthSnapshot
 import com.jarvis.assistant.tools.DirectTools
 import com.jarvis.assistant.tools.ExtraDeviceTools
+import com.jarvis.assistant.tools.LiveInfoTools
+import com.jarvis.assistant.tools.SystemProTools
 import com.jarvis.assistant.tools.ToolLogEntry
 import com.jarvis.assistant.wake.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
@@ -37,10 +41,13 @@ class JarvisController(context: Context) {
     private val appContext = context.applicationContext
     val prefs = JarvisPreferences(appContext)
     val localStore = JarvisLocalStore(appContext)
+    val proStore = JarvisProStore(appContext)
     val voicePreview = VoicePreviewPlayer()
 
     private val directTools = DirectTools(appContext)
     private val extraTools = ExtraDeviceTools(appContext, localStore, directTools, prefs)
+    val systemProTools = SystemProTools(appContext, localStore, proStore)
+    val liveInfoTools = LiveInfoTools(appContext)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val micMutex = Mutex()
@@ -104,6 +111,7 @@ class JarvisController(context: Context) {
                     context = appContext,
                     prefs = prefs,
                     localStore = localStore,
+                    proStore = proStore,
                     onState = { st -> _orbState.value = st },
                     onAudioLevel = { lvl -> _audioLevel.value = lvl },
                     onTransientError = { msg -> showTransientError(msg) },
@@ -182,6 +190,74 @@ class JarvisController(context: Context) {
         val ok = result.get("ok")?.asBoolean == true
         recordExternalAction("calendar:add", ok)
         return ok
+    }
+
+    fun setFloatingOrbEnabled(enabled: Boolean) {
+        prefs.setFloatingOrbEnabled(enabled)
+        if (enabled && FloatingOrbService.canDrawOverlays(appContext)) {
+            FloatingOrbService.start(appContext)
+        } else {
+            FloatingOrbService.stop(appContext)
+        }
+        recordExternalAction(if (enabled) "floating_orb:on" else "floating_orb:off", true)
+    }
+
+    fun syncFloatingOrbIfAllowed() {
+        if (prefs.floatingOrbEnabled.value && FloatingOrbService.canDrawOverlays(appContext)) {
+            FloatingOrbService.start(appContext)
+        }
+    }
+
+    fun onDeviceTrigger(event: String) {
+        val rules = proStore.matchingTriggers(event)
+        if (rules.isEmpty()) return
+        scope.launch {
+            rules.forEach { rule ->
+                extraTools.executeRoutineSteps(rule.steps)
+                localStore.recordAutomationEvent("Trigger", rule.label, event, rule.steps.joinToString(", "))
+                recordExternalAction("trigger:${rule.event}", true)
+            }
+        }
+    }
+
+    fun readDeviceHealth(): DeviceHealthSnapshot = systemProTools.readDeviceHealth()
+
+    fun sendVisionImage(jpeg: ByteArray, prompt: String) {
+        scope.launch {
+            val active = activeSession
+            if (active?.isActive() == true) {
+                active.sendImagePrompt(jpeg, prompt)
+            } else {
+                startLiveSession()
+                delay(1600L)
+                activeSession?.sendImagePrompt(jpeg, prompt)
+            }
+            recordExternalAction("vision:photo", true)
+        }
+    }
+
+    fun applyWallpaperFromUri(uri: android.net.Uri): Boolean {
+        val ok = systemProTools.applyWallpaperFromUri(uri)
+        recordExternalAction("wallpaper:set", ok)
+        showTransientError(
+            if (ok) {
+                if (prefs.uiLanguage.value == "bn") "ওয়ালপেপার সেট করা হয়েছে!" else "Wallpaper updated!"
+            } else {
+                if (prefs.uiLanguage.value == "bn") "ওয়ালপেপার সেট করা যায়নি" else "Could not set wallpaper"
+            }
+        )
+        return ok
+    }
+
+    fun scheduleReminderFromUi(text: String, delayMinutes: Int) {
+        val triggerAt = System.currentTimeMillis() + delayMinutes.coerceIn(1, 10_080) * 60_000L
+        systemProTools.createAndScheduleReminder(text, triggerAt)
+        recordExternalAction("reminder:add", true)
+    }
+
+    fun deleteReminderFromUi(id: String) {
+        systemProTools.cancelReminderAlarm(id)
+        proStore.deleteReminder(id)
     }
 
     fun syncWakeWordService() {
