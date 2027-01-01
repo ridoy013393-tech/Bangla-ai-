@@ -74,6 +74,8 @@ class JarvisController(context: Context) {
     private var pendingVisionImage: Pair<ByteArray, String>? = null
     @Volatile
     private var pendingTextCommand: String? = null
+    @Volatile
+    private var dictationActive: Boolean = false
 
     private val wakeEngine = WakeWordEngine(appContext) { _ ->
         onWakeWordHit()
@@ -224,6 +226,41 @@ class JarvisController(context: Context) {
         }
     }
 
+    fun setDictationEnabled(enabled: Boolean) {
+        prefs.setDictationEnabled(enabled)
+        if (enabled && FloatingOrbService.canDrawOverlays(appContext)) {
+            FloatingDictationService.start(appContext)
+        } else {
+            FloatingDictationService.stop(appContext)
+        }
+        recordExternalAction(if (enabled) "dictation_orb:on" else "dictation_orb:off", true)
+    }
+
+    fun syncFloatingDictationIfAllowed() {
+        if (prefs.dictationEnabled.value && FloatingOrbService.canDrawOverlays(appContext)) {
+            FloatingDictationService.start(appContext)
+        } else if (!prefs.dictationEnabled.value) {
+            FloatingDictationService.stop(appContext)
+        }
+    }
+
+    suspend fun acquireMicForDictation(): Boolean {
+        if (!hasMicPermission()) return false
+        micMutex.withLock {
+            if (activeSession?.isActive() == true) {
+                return false
+            }
+            dictationActive = true
+            wakeEngine.stopSync()
+            return true
+        }
+    }
+
+    fun releaseMicFromDictation() {
+        dictationActive = false
+        scope.launch { restartWakeWordIfAllowed() }
+    }
+
     fun onDeviceTrigger(event: String) {
         val rules = proStore.matchingTriggers(event)
         if (rules.isEmpty()) return
@@ -350,7 +387,7 @@ class JarvisController(context: Context) {
 
     private suspend fun restartWakeWordIfAllowed() {
         micMutex.withLock {
-            if (activeSession?.isActive() == true) return@withLock
+            if (activeSession?.isActive() == true || dictationActive) return@withLock
             if (!prefs.wakeWordEnabled.value || !hasMicPermission()) {
                 wakeEngine.stopSync()
                 return@withLock

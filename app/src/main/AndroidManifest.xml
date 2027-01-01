@@ -153,6 +153,10 @@
             android:name="com.jarvis.assistant.service.FloatingOrbService"
             android:exported="false" />
 
+        <service
+            android:name="com.jarvis.assistant.service.FloatingDictationService"
+            android:exported="false" />
+
         <receiver
             android:name="com.jarvis.assistant.service.JarvisReminderReceiver"
             android:exported="false" />

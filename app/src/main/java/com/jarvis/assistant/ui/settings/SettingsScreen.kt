@@ -54,7 +54,7 @@ import com.jarvis.assistant.service.JarvisNotificationListenerService
 import com.jarvis.assistant.ui.theme.LocalJarvisPalette
 
 enum class SettingsRoute {
-    MAIN, API_KEY, VOICE, LANGUAGE, ACCESSIBILITY, NOTIFICATIONS, PERMISSIONS, BLOCKLIST, UPDATES
+    MAIN, API_KEY, VOICE, LANGUAGE, DICTATION, ACCESSIBILITY, NOTIFICATIONS, PERMISSIONS, BLOCKLIST, UPDATES
 }
 
 @Composable
@@ -96,6 +96,21 @@ fun SettingsScreen(
     onToggleTheme: (Boolean) -> Unit,
     onToggleBlockedPackage: (String) -> Unit,
     onSaveGithubRepo: (String) -> Unit = {},
+    dictationEnabled: Boolean = false,
+    dictationSourceLang: String = "bn-BD",
+    dictationTargetLang: String = "same",
+    dictationCustomLang: String = "",
+    dictationSmartCorrect: Boolean = true,
+    dictationTone: String = "natural",
+    dictationClipboardFallback: Boolean = true,
+    onApiCallRecorded: () -> Unit = {},
+    onToggleDictation: (Boolean) -> Unit = {},
+    onSelectDictationSourceLang: (String) -> Unit = {},
+    onSelectDictationTargetLang: (String) -> Unit = {},
+    onSaveDictationCustomLang: (String) -> Unit = {},
+    onToggleDictationSmartCorrect: (Boolean) -> Unit = {},
+    onSelectDictationTone: (String) -> Unit = {},
+    onToggleDictationClipboardFallback: (Boolean) -> Unit = {},
     onClose: () -> Unit
 ) {
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
@@ -149,6 +164,27 @@ fun SettingsScreen(
                 onSetReplyLanguage = onSetReplyLanguage,
                 onSetReplyStyle = onSetReplyStyle,
                 onSaveUserName = onSaveUserName,
+                onBack = { route = SettingsRoute.MAIN }
+            )
+
+            SettingsRoute.DICTATION -> DictationSettingsView(
+                copy = copy,
+                dictationEnabled = dictationEnabled,
+                sourceLang = dictationSourceLang,
+                targetLang = dictationTargetLang,
+                customLang = dictationCustomLang,
+                smartCorrect = dictationSmartCorrect,
+                tone = dictationTone,
+                clipboardFallback = dictationClipboardFallback,
+                apiKeyProvider = { savedApiKey },
+                onApiCallRecorded = onApiCallRecorded,
+                onToggleDictation = onToggleDictation,
+                onSelectSourceLang = onSelectDictationSourceLang,
+                onSelectTargetLang = onSelectDictationTargetLang,
+                onSaveCustomLang = onSaveDictationCustomLang,
+                onToggleSmartCorrect = onToggleDictationSmartCorrect,
+                onSelectTone = onSelectDictationTone,
+                onToggleClipboardFallback = onToggleDictationClipboardFallback,
                 onBack = { route = SettingsRoute.MAIN }
             )
 
@@ -217,6 +253,8 @@ fun SettingsScreen(
                     onOpenApiKey = { route = SettingsRoute.API_KEY },
                     onOpenVoice = { route = SettingsRoute.VOICE },
                     onOpenLanguage = { route = SettingsRoute.LANGUAGE },
+                    dictationEnabled = dictationEnabled,
+                    onOpenDictation = { route = SettingsRoute.DICTATION },
                     onToggleWakeWord = onToggleWakeWord,
                     onToggleBootAutoStart = onToggleBootAutoStart,
                     onToggleTheme = onToggleTheme,
@@ -266,6 +304,8 @@ private fun SettingsMainContent(
     onOpenApiKey: () -> Unit,
     onOpenVoice: () -> Unit,
     onOpenLanguage: () -> Unit,
+    dictationEnabled: Boolean,
+    onOpenDictation: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onToggleBootAutoStart: (Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
@@ -319,6 +359,13 @@ private fun SettingsMainContent(
                 else -> copy.langAuto
             }
             SettingsValueRow(copy.rowLanguage, langText, "row_language", onOpenLanguage)
+            HorizontalDivider(color = palette.divider)
+            SettingsValueRow(
+                if (copy.isBn) "স্মার্ট ভয়েস টাইপিং" else "voice typing overlay",
+                if (dictationEnabled) copy.onLabel else copy.offLabel,
+                "row_dictation",
+                onOpenDictation
+            )
             HorizontalDivider(color = palette.divider)
             SettingsValueRow(
                 copy.rowTheme,

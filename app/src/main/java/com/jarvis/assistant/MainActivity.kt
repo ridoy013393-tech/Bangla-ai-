@@ -139,6 +139,13 @@ class MainActivity : ComponentActivity() {
             val allowedAutoContacts by controller.prefs.allowedAutoContacts.collectAsStateWithLifecycle()
             val callAudioProbeStatus by controller.prefs.callAudioProbeStatus.collectAsStateWithLifecycle()
             val callAudioProbeNote by controller.prefs.callAudioProbeNote.collectAsStateWithLifecycle()
+            val dictationEnabled by controller.prefs.dictationEnabled.collectAsStateWithLifecycle()
+            val dictationSourceLang by controller.prefs.dictationSourceLang.collectAsStateWithLifecycle()
+            val dictationTargetLang by controller.prefs.dictationTargetLang.collectAsStateWithLifecycle()
+            val dictationCustomLang by controller.prefs.dictationCustomLang.collectAsStateWithLifecycle()
+            val dictationSmartCorrect by controller.prefs.dictationSmartCorrect.collectAsStateWithLifecycle()
+            val dictationTone by controller.prefs.dictationTone.collectAsStateWithLifecycle()
+            val dictationClipboardFallback by controller.prefs.dictationClipboardFallback.collectAsStateWithLifecycle()
             val todos by controller.tasksChatStore.todos.collectAsStateWithLifecycle()
             val shopping by controller.tasksChatStore.shopping.collectAsStateWithLifecycle()
             val chatHistory by controller.tasksChatStore.chatHistory.collectAsStateWithLifecycle()
@@ -172,6 +179,7 @@ class MainActivity : ComponentActivity() {
                         overlayGranted = FloatingOrbService.canDrawOverlays(this@MainActivity)
                         deviceHealth = controller.readDeviceHealth()
                         controller.syncFloatingOrbIfAllowed()
+                        controller.syncFloatingDictationIfAllowed()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(obs)
@@ -329,6 +337,27 @@ class MainActivity : ComponentActivity() {
                 screen = AppScreen.SETTINGS
             }
 
+            fun toggleDictationWithPermission(wantOn: Boolean) {
+                if (wantOn && !FloatingOrbService.canDrawOverlays(this@MainActivity)) {
+                    controller.prefs.setDictationEnabled(true)
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                "package:$packageName".toUri()
+                            )
+                        )
+                    } catch (_: Exception) {
+                    }
+                    controller.showTransientError(
+                        if (uiLanguage == "bn") "ভাসমান বাটনের জন্য Overlay পারমিশন দিন"
+                        else "Allow Overlay permission for floating typing button"
+                    )
+                } else {
+                    controller.setDictationEnabled(wantOn)
+                }
+            }
+
             JarvisTheme(darkTheme = darkTheme) {
                 AnimatedContent(
                     targetState = screen,
@@ -385,6 +414,21 @@ class MainActivity : ComponentActivity() {
                             onToggleTheme = { controller.prefs.setDarkTheme(it) },
                             onToggleBlockedPackage = { controller.prefs.toggleCustomBlockedPackage(it) },
                             onSaveGithubRepo = { controller.prefs.setGithubRepo(it) },
+                            dictationEnabled = dictationEnabled,
+                            dictationSourceLang = dictationSourceLang,
+                            dictationTargetLang = dictationTargetLang,
+                            dictationCustomLang = dictationCustomLang,
+                            dictationSmartCorrect = dictationSmartCorrect,
+                            dictationTone = dictationTone,
+                            dictationClipboardFallback = dictationClipboardFallback,
+                            onApiCallRecorded = { controller.prefs.recordApiCall() },
+                            onToggleDictation = { toggleDictationWithPermission(it) },
+                            onSelectDictationSourceLang = { controller.prefs.setDictationSourceLang(it) },
+                            onSelectDictationTargetLang = { controller.prefs.setDictationTargetLang(it) },
+                            onSaveDictationCustomLang = { controller.prefs.setDictationCustomLang(it) },
+                            onToggleDictationSmartCorrect = { controller.prefs.setDictationSmartCorrect(it) },
+                            onSelectDictationTone = { controller.prefs.setDictationTone(it) },
+                            onToggleDictationClipboardFallback = { controller.prefs.setDictationClipboardFallback(it) },
                             onClose = { screen = AppScreen.HOME }
                         )
 
@@ -657,7 +701,14 @@ class MainActivity : ComponentActivity() {
                                 showBatteryPrompt = false
                             },
                             onSendTextCommand = { controller.sendTextCommand(it) },
-                            onOpenSecurity = { screen = AppScreen.SECURITY }
+                            onOpenSecurity = { screen = AppScreen.SECURITY },
+                            dictationEnabled = dictationEnabled,
+                            dictationBadge = com.jarvis.assistant.dictation.SmartDictationEngine.badgeForTarget(
+                                dictationTargetLang,
+                                dictationCustomLang
+                            ),
+                            onToggleDictation = { toggleDictationWithPermission(!dictationEnabled) },
+                            onOpenDictationSettings = { openSettingsAt(SettingsRoute.DICTATION) }
                         )
                     }
                 }

@@ -182,6 +182,28 @@ class JarvisPreferences(context: Context) {
     private val disclosedChatKeys: MutableSet<String> =
         (uiPrefs.getStringSet(KEY_DISCLOSED_CHATS, emptySet()) ?: emptySet()).toMutableSet()
 
+    // Smart Voice Dictation preferences (floating pill defaults OFF)
+    private val _dictationEnabled = MutableStateFlow(uiPrefs.getBoolean(KEY_DICTATION_ENABLED, false))
+    val dictationEnabled: StateFlow<Boolean> = _dictationEnabled.asStateFlow()
+
+    private val _dictationSourceLang = MutableStateFlow(uiPrefs.getString(KEY_DICTATION_SOURCE_LANG, "bn-BD") ?: "bn-BD")
+    val dictationSourceLang: StateFlow<String> = _dictationSourceLang.asStateFlow()
+
+    private val _dictationTargetLang = MutableStateFlow(uiPrefs.getString(KEY_DICTATION_TARGET_LANG, "same") ?: "same")
+    val dictationTargetLang: StateFlow<String> = _dictationTargetLang.asStateFlow()
+
+    private val _dictationCustomLang = MutableStateFlow(uiPrefs.getString(KEY_DICTATION_CUSTOM_LANG, "") ?: "")
+    val dictationCustomLang: StateFlow<String> = _dictationCustomLang.asStateFlow()
+
+    private val _dictationSmartCorrect = MutableStateFlow(uiPrefs.getBoolean(KEY_DICTATION_SMART_CORRECT, true))
+    val dictationSmartCorrect: StateFlow<Boolean> = _dictationSmartCorrect.asStateFlow()
+
+    private val _dictationTone = MutableStateFlow(uiPrefs.getString(KEY_DICTATION_TONE, "natural") ?: "natural")
+    val dictationTone: StateFlow<String> = _dictationTone.asStateFlow()
+
+    private val _dictationClipboardFallback = MutableStateFlow(uiPrefs.getBoolean(KEY_DICTATION_CLIPBOARD_FALLBACK, true))
+    val dictationClipboardFallback: StateFlow<Boolean> = _dictationClipboardFallback.asStateFlow()
+
     init {
         BlockedApps.setCustomBlockedPackages(_customBlockedPackages.value)
     }
@@ -527,6 +549,45 @@ class JarvisPreferences(context: Context) {
         clearKeepReplyingContacts()
     }
 
+    fun setDictationEnabled(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_DICTATION_ENABLED, enabled) }
+        _dictationEnabled.value = enabled
+    }
+
+    fun setDictationSourceLang(bcp47: String) {
+        val cleaned = bcp47.trim().ifEmpty { "bn-BD" }.take(12)
+        uiPrefs.edit { putString(KEY_DICTATION_SOURCE_LANG, cleaned) }
+        _dictationSourceLang.value = cleaned
+    }
+
+    fun setDictationTargetLang(code: String) {
+        val cleaned = code.trim().lowercase().ifEmpty { "same" }.take(16)
+        uiPrefs.edit { putString(KEY_DICTATION_TARGET_LANG, cleaned) }
+        _dictationTargetLang.value = cleaned
+    }
+
+    fun setDictationCustomLang(name: String) {
+        val cleaned = name.trim().take(32)
+        uiPrefs.edit { putString(KEY_DICTATION_CUSTOM_LANG, cleaned) }
+        _dictationCustomLang.value = cleaned
+    }
+
+    fun setDictationSmartCorrect(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_DICTATION_SMART_CORRECT, enabled) }
+        _dictationSmartCorrect.value = enabled
+    }
+
+    fun setDictationTone(tone: String) {
+        val cleaned = tone.trim().lowercase().ifEmpty { "natural" }.take(20)
+        uiPrefs.edit { putString(KEY_DICTATION_TONE, cleaned) }
+        _dictationTone.value = cleaned
+    }
+
+    fun setDictationClipboardFallback(enabled: Boolean) {
+        uiPrefs.edit { putBoolean(KEY_DICTATION_CLIPBOARD_FALLBACK, enabled) }
+        _dictationClipboardFallback.value = enabled
+    }
+
     fun wasBatteryPromptShown(): Boolean = uiPrefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)
 
     fun markBatteryPromptShown() {
@@ -616,6 +677,13 @@ class JarvisPreferences(context: Context) {
         private const val KEY_CALL_AUDIO_PROBE_STATUS = "call_audio_probe_status"
         private const val KEY_CALL_AUDIO_PROBE_NOTE = "call_audio_probe_note"
         private const val KEY_DISCLOSED_CHATS = "disclosed_ai_chats"
+        private const val KEY_DICTATION_ENABLED = "dictation_enabled"
+        private const val KEY_DICTATION_SOURCE_LANG = "dictation_source_lang"
+        private const val KEY_DICTATION_TARGET_LANG = "dictation_target_lang"
+        private const val KEY_DICTATION_CUSTOM_LANG = "dictation_custom_lang"
+        private const val KEY_DICTATION_SMART_CORRECT = "dictation_smart_correct"
+        private const val KEY_DICTATION_TONE = "dictation_tone"
+        private const val KEY_DICTATION_CLIPBOARD_FALLBACK = "dictation_clipboard_fallback"
 
         const val STYLE_FRIENDLY = "friendly"
         const val STYLE_CONCISE = "concise"

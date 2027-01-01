@@ -32,6 +32,18 @@ class JarvisAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastSnapshot: ScreenSnapshot? = null
 
+    @Volatile
+    private var lastFocusedEditable: AccessibilityNodeInfo? = null
+
+    enum class DictationInsertResult {
+        INSERTED,
+        PASTED_VIA_CLIPBOARD,
+        COPIED_ONLY,
+        NO_FOCUSED_FIELD,
+        BLOCKED_APP,
+        FAILED
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         val thread = HandlerThread("jarvis-screen-inspector").apply { start() }
@@ -41,7 +53,20 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Snapshots are pulled on demand via ToolDispatcher.
+        if (event == null) return
+        val pkg = event.packageName?.toString()
+        if (pkg == packageName) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+        ) {
+            try {
+                val src = event.source
+                if (src != null && src.isEditable && !src.isPassword && !BlockedApps.isPackageBlocked(pkg)) {
+                    lastFocusedEditable = src
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -50,6 +75,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        lastFocusedEditable = null
         inspectorThread?.quitSafely()
         inspectorThread = null
         inspectorHandler = null
@@ -222,6 +248,126 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         return ok
+    }
+
+    /**
+     * Inserts dictated text cleanly into whichever text field the user is focused on
+     * (WhatsApp, Messenger, Chrome/browser websites, Notes, etc.).
+     * Never types into blocked banking/payment apps or password inputs.
+     */
+    fun insertDictatedText(text: String, allowClipboardFallback: Boolean = true): DictationInsertResult {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return DictationInsertResult.FAILED
+
+        val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+        val activePkg = activeRoot?.packageName?.toString()
+        if (BlockedApps.isPackageBlocked(activePkg)) {
+            return DictationInsertResult.BLOCKED_APP
+        }
+
+        val targetNode = findActiveEditableNode(activeRoot)
+        if (targetNode == null) {
+            if (allowClipboardFallback) {
+                copyToClipboard(cleanText)
+                return DictationInsertResult.COPIED_ONLY
+            }
+            return DictationInsertResult.NO_FOCUSED_FIELD
+        }
+
+        val targetPkg = targetNode.packageName?.toString()
+        if (BlockedApps.isPackageBlocked(targetPkg) || targetNode.isPassword) {
+            return DictationInsertResult.BLOCKED_APP
+        }
+
+        // Preserve existing non-hint text and append cleanly with a space
+        val isHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            targetNode.isShowingHintText
+        } else {
+            false
+        }
+        val existingRaw = if (isHint) "" else targetNode.text?.toString().orEmpty()
+        val combined = when {
+            existingRaw.isBlank() -> cleanText
+            existingRaw.endsWith(" ") || existingRaw.endsWith("\n") -> "$existingRaw$cleanText"
+            else -> "$existingRaw $cleanText"
+        }
+
+        try {
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, combined)
+            }
+            val setOk = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (setOk) {
+                try {
+                    val end = combined.length
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+                    }
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                } catch (_: Exception) {
+                }
+                return DictationInsertResult.INSERTED
+            }
+        } catch (_: Exception) {
+        }
+
+        // Fallback for WebViews / browser editors that reject ACTION_SET_TEXT
+        if (allowClipboardFallback) {
+            copyToClipboard(cleanText)
+            val pasted = try {
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {
+                false
+            }
+            return if (pasted) DictationInsertResult.PASTED_VIA_CLIPBOARD
+            else DictationInsertResult.COPIED_ONLY
+        }
+        return DictationInsertResult.FAILED
+    }
+
+    private fun findActiveEditableNode(activeRoot: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        // 1. Direct input focus in active window
+        val focused = try { activeRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
+        if (focused != null && focused.isEditable && focused.isVisibleToUser && focused.packageName?.toString() != packageName) {
+            return focused
+        }
+        // 2. Scan interactive windows (handles split-screen, overlays, Chrome WebViews)
+        try {
+            for (win in windows) {
+                if (win.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val winRoot = win.root ?: continue
+                if (winRoot.packageName?.toString() == packageName) continue
+                val winFocus = winRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (winFocus != null && winFocus.isEditable && winFocus.isVisibleToUser) {
+                    return winFocus
+                }
+            }
+        } catch (_: Exception) {
+        }
+        // 3. Previously remembered editable node (e.g. if overlay touch shifted focus briefly)
+        val cached = lastFocusedEditable
+        if (cached != null) {
+            try {
+                if (cached.refresh() && cached.isEditable && cached.isVisibleToUser &&
+                    cached.packageName?.toString() != packageName
+                ) {
+                    return cached
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun copyToClipboard(text: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Jarvis Dictation", text))
+        } catch (_: Exception) {
+        }
     }
 
     fun performScroll(direction: String, amount: String): Boolean {

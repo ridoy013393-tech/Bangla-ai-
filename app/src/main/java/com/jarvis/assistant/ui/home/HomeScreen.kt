@@ -143,7 +143,11 @@ fun HomeScreen(
     onAllowBattery: () -> Unit,
     onSkipBattery: () -> Unit,
     onSendTextCommand: (String) -> Unit = {},
-    onOpenSecurity: () -> Unit = {}
+    onOpenSecurity: () -> Unit = {},
+    dictationEnabled: Boolean = false,
+    dictationBadge: String = "অটো",
+    onToggleDictation: () -> Unit = {},
+    onOpenDictationSettings: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
 
@@ -578,6 +582,98 @@ fun HomeScreen(
                     tag = "home_wallpaper_pill",
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Smart Voice Typing Quick Toggle Bar (Floating button ON/OFF + Settings shortcut)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (dictationEnabled) {
+                            Brush.verticalGradient(
+                                listOf(palette.activeAccent.copy(alpha = 0.20f), palette.activeAccent.copy(alpha = 0.08f))
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                listOf(palette.card, palette.surface.copy(alpha = 0.78f))
+                            )
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (dictationEnabled) palette.activeAccent.copy(alpha = 0.7f) else palette.divider,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .clickable(onClick = onToggleDictation)
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                    .testTag("home_dictation_bar"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (dictationEnabled) palette.activeAccent
+                                else palette.foreground.copy(alpha = 0.08f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = if (dictationEnabled) palette.background else palette.foreground,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (copy.isBn) "স্মার্ট ভয়েস টাইপিং" else "Smart Voice Typing",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (dictationEnabled) palette.activeAccent else palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (dictationEnabled) {
+                                if (copy.isBn) "স্ক্রিনে চালু • ভাষা: $dictationBadge" else "Floating ON • Output: $dictationBadge"
+                            } else {
+                                if (copy.isBn) "বাংলা বলুন, যেকোনো ভাষায় ঠিক হয়ে উঠবে" else "Speak & auto-correct in any app"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenDictationSettings)
+                        .testTag("home_dictation_settings_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = if (copy.isBn) "ভয়েস টাইপিং সেটিংস" else "Voice typing settings",
+                        tint = palette.secondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
